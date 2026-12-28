@@ -1,0 +1,1413 @@
+import { layout, authLayout, escapeHtml, badge, fmtDate, fmtAgo, flashFromQuery } from './layout.js';
+import { MESSAGE_TYPES, MESSAGE_TYPE_KEYS } from '../messages/types.js';
+import { displayPhone, maskPhone } from '../phone.js';
+import { config } from '../config.js';
+
+function copyButton(value, label = 'Copy') {
+  return `<button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(value)}" data-label="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
+}
+
+function safeHost(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return String(url || '');
+  }
+}
+
+export function loginPage({ error, next = '', email = '' }) {
+  return authLayout({
+    title: 'Sign in',
+    body: `
+      <span class="auth-badge"><span class="dot"></span> Secure sign in</span>
+      <h1>Welcome back</h1>
+      <p class="card-sub">Sign in to manage WhatsApp sessions, API keys and message delivery.</p>
+      ${error ? `<div class="alert alert-bad">${escapeHtml(error)}</div>` : ''}
+      <form method="post" action="/login">
+        <input type="hidden" name="next" value="${escapeHtml(next)}" />
+        <div class="field"><label for="email">Work email</label><input class="input" id="email" name="email" type="email" value="${escapeHtml(email)}" autocomplete="email" placeholder="you@company.com" required autofocus /></div>
+        <div class="field">
+          <label for="password">Password</label>
+          <div class="input-group">
+            <input class="input" id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required />
+            <button class="input-toggle" type="button" data-password-toggle="password" aria-pressed="false">Show</button>
+          </div>
+        </div>
+        <button class="btn btn-block" type="submit">Sign in to console</button>
+      </form>
+      <div class="auth-switch">New to ${escapeHtml('Whizpoint')}? <a href="/register">Create an account</a></div>
+      <div class="rowline" style="margin-top:14px;font-size:11.5px"><span>Protected workspace</span><span>Encrypted sessions · API keys hashed</span></div>
+    `,
+  });
+}
+
+export function registerPage({ error, values = {} }) {
+  return authLayout({
+    title: 'Create account',
+    eyebrow: 'Start in minutes',
+    body: `
+      <span class="auth-badge"><span class="dot"></span> Create your workspace</span>
+      <h1>Set up your messaging console</h1>
+      <p class="card-sub">One account per business. Link a WhatsApp number after signing up, then create your first API key.</p>
+      ${error ? `<div class="alert alert-bad">${escapeHtml(error)}</div>` : ''}
+      <form method="post" action="/register">
+        <div class="field"><label for="org">Business name</label><input class="input" id="org" name="org" value="${escapeHtml(values.org || '')}" placeholder="Acme Networks" required autofocus /></div>
+        <div class="field"><label for="email">Work email</label><input class="input" id="email" name="email" type="email" value="${escapeHtml(values.email || '')}" autocomplete="email" placeholder="you@company.com" required /></div>
+        <div class="form-row">
+          <div class="field">
+            <label for="password">Password</label>
+            <div class="input-group">
+              <input class="input" id="password" name="password" type="password" autocomplete="new-password" minlength="10" placeholder="10+ characters" required />
+              <button class="input-toggle" type="button" data-password-toggle="password" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="confirm">Confirm password</label>
+            <div class="input-group">
+              <input class="input" id="confirm" name="confirm" type="password" autocomplete="new-password" placeholder="Repeat password" required />
+              <button class="input-toggle" type="button" data-password-toggle="confirm" aria-pressed="false">Show</button>
+            </div>
+          </div>
+        </div>
+        <div class="hint" style="margin:-6px 0 14px">Use at least 10 characters. A password manager is strongly recommended.</div>
+        <button class="btn btn-block" type="submit">Create account</button>
+      </form>
+      <div class="auth-switch">Already registered? <a href="/login">Sign in</a></div>
+      <div class="rowline" style="margin-top:14px;font-size:11.5px"><span>No card required</span><span>Verify on the test number before going live</span></div>
+    `,
+  });
+}
+
+function alertCard(alerts) {
+  if (!alerts.length) return '';
+  return `<div class="stack" style="margin-bottom:16px">${alerts
+    .map(
+      (alert) =>
+        `<div class="alert alert-${alert.tone || 'info'}" style="margin:0">${escapeHtml(alert.text)}${
+          alert.href ? ` <a href="${alert.href}">${escapeHtml(alert.linkLabel || 'Open')}</a>` : ''
+        }</div>`,
+    )
+    .join('')}</div>`;
+}
+
+export function overviewPage({ user, stats, alerts, sessions, apiKeys, query }) {
+  const session = sessions[0];
+  const kpiIcons = {
+    socket:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10 5.5h4"/><circle cx="12" cy="17.5" r="1"/></svg>',
+    number:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M9 7h6M9 11h6M9 15h3"/></svg>',
+    messages:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6a8 8 0 0 1 8-13h2a8 8 0 0 1 8 8Z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg>',
+    queue:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 2 2 3-3"/></svg>',
+  };
+  const kpi = (label, value, foot, iconName = 'socket', tone = '') => `
+    <div class="card kpi">
+      <div class="kpi-head"><span class="kpi-label">${escapeHtml(label)}</span><span class="kpi-chip ${tone}" aria-hidden="true">${kpiIcons[iconName]}</span></div>
+      <span class="kpi-value">${value}</span>
+      <span class="kpi-foot">${foot || ''}</span>
+    </div>`;
+
+  const setup = [];
+  if (!sessions.length) setup.push('Link a WhatsApp number in the <a href="/linker">Session Linker</a>.');
+  else if (!sessions.some((item) => item.status === 'online')) setup.push('Your session is not online. Open <a href="/dashboard/session">WhatsApp Session</a>.');
+  if (!apiKeys.length) setup.push('Create your first <a href="/dashboard/api-keys">API key</a>.');
+  if (apiKeys.length && !apiKeys.some((key) => key.webhook_url)) setup.push('Add a webhook URL to receive Pay Now and delivery events.');
+
+  return layout({
+    title: 'Overview',
+    user,
+    active: 'overview',
+    body: `
+      ${flashFromQuery(query)}
+      ${alertCard(alerts)}
+      <div class="grid grid-4">
+        ${kpi('WhatsApp socket', sessions.length ? badge(session.status) : badge('unclaimed'), session ? escapeHtml(displayPhone(session.phone) || 'Number not confirmed') : 'No session linked', 'socket')}
+        ${kpi('Connected number', session ? escapeHtml(displayPhone(session.phone) || '—') : '—', session ? `Session <span class="mono">whizpoint!${escapeHtml(session.id)}</span>` : 'Link a number to begin', 'number', 'gold')}
+        ${kpi('Messages · 24h', String(stats.messages.total), `${escapeHtml(String(stats.messages.sent))} sent · ${escapeHtml(String(stats.messages.failed))} failed`, 'messages')}
+        ${kpi('Queue', String(stats.messages.queued), `${escapeHtml(String(stats.messages.delivered))} delivered · ${escapeHtml(String(stats.buttonEvents))} button events`, 'queue', 'gold')}
+      </div>
+
+      <div class="grid grid-1-2" style="margin-top:18px">
+        <div class="card card-tint">
+          <div class="card-topline"><h2>Set-up checklist</h2><span class="badge ${setup.length ? 'badge-warn' : 'badge-ok'}"><span class="dot"></span>${setup.length ? `${setup.length} step${setup.length === 1 ? '' : 's'} left` : 'Live'}</span></div>
+          <p class="card-sub">Complete these to go live.</p>
+          ${setup.length ? `<div class="stack">${setup.map((item) => `<div class="alert alert-warn" style="margin:0">${item}</div>`).join('')}</div>` : `<div class="alert alert-ok" style="margin:0">Everything is configured. Your messaging API is ready.</div>`}
+          <div class="section-title">Quick actions</div>
+          <div class="btn-row">
+            <a class="btn btn-ghost btn-sm" href="/linker">Link a number</a>
+            <a class="btn btn-ghost btn-sm" href="/dashboard/api-keys">Create API key</a>
+            <a class="btn btn-ghost btn-sm" href="/docs">Integration docs</a>
+            <a class="btn btn-ghost btn-sm" href="/dashboard/messages">Message log</a>
+          </div>
+          <div class="section-title">Environment</div>
+          <div class="rowline"><span>Send tests to</span><span class="mono">${escapeHtml(config.testNumber)}</span></div>
+          <div class="rowline"><span>API base URL</span><span class="mono">${escapeHtml(config.publicUrl)}</span></div>
+        </div>
+        <div class="card">
+          <div class="split"><div><h2>Recent messages</h2><p class="card-sub" style="margin:0">Latest outbound requests across your API keys.</p></div><a class="btn btn-ghost btn-sm" href="/dashboard/messages">View all</a></div>
+          ${
+            stats.recent.length
+              ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>Created</th><th>To</th><th>Type</th><th>Reference</th><th>Status</th><th></th></tr></thead><tbody>${stats.recent
+                  .map(
+                    (row) => `<tr>
+                      <td class="nowrap">${escapeHtml(fmtDate(row.created_at, user.tenant.timezone))}</td>
+                      <td class="mono">${escapeHtml(displayPhone(row.to_phone))}</td>
+                      <td>${escapeHtml(MESSAGE_TYPES[row.type]?.label || row.type)}</td>
+                      <td class="mono">${escapeHtml(row.caller_reference || '—')}</td>
+                      <td>${badge(row.status)}</td>
+                      <td class="right"><a class="btn btn-ghost btn-sm" href="/dashboard/messages/${escapeHtml(row.id)}">View</a></td>
+                    </tr>`,
+                  )
+                  .join('')}</tbody></table></div>`
+              : `<div class="empty" style="margin-top:10px"><strong>No messages yet</strong>Send your first request from the <a href="/docs">integration docs</a> and it will appear here.</div>`
+          }
+        </div>
+      </div>
+    `,
+  });
+}
+
+export function sessionPage({ user, sessions, events, query, workerEnabled }) {
+  const eventRows = events.length
+    ? events
+        .map(
+          (event) => `<tr>
+            <td class="nowrap">${escapeHtml(fmtDate(event.created_at, user.tenant.timezone))}</td>
+            <td><span class="mono">${escapeHtml(event.type)}</span></td>
+            <td class="dim mono">${escapeHtml(event.detail || '')}</td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="3"><div class="empty">No session events yet.</div></td></tr>`;
+
+  const sessionCards = sessions.length
+    ? sessions
+        .map((session) => {
+          const key = `whizpoint!${session.id}`;
+          const canRestart = session.status !== 'revoked';
+          const lastEvent = events.find((event) => event.session_id === session.id);
+          return `<div class="card" style="margin-bottom:14px">
+            <div class="split">
+              <div>
+                <h2 style="margin-bottom:6px">${escapeHtml(displayPhone(session.phone) || 'Linked number')}</h2>
+                <div class="btn-row">
+                  ${badge(session.status)}
+                  <span class="mono dim">${escapeHtml(key)}</span>
+                  ${copyButton(key, 'Copy key')}
+                </div>
+                <p class="card-sub" style="margin-top:8px">Claimed ${escapeHtml(fmtDate(session.claimed_at, user.tenant.timezone))} · Last seen ${escapeHtml(fmtAgo(session.last_seen_at))}</p>
+              </div>
+              <div class="btn-row no-print">
+                ${canRestart ? `<form method="post" action="/dashboard/session/${escapeHtml(session.id)}/restart"><button class="btn btn-ghost btn-sm" type="submit">Restart</button></form>` : ''}
+                ${session.status !== 'revoked' ? `<form method="post" action="/dashboard/session/${escapeHtml(session.id)}/unlink" data-confirm="Unlink this WhatsApp number? You will need to pair it again." data-confirm-label="Unlink" data-confirm-danger="1"><button class="btn btn-danger btn-sm" type="submit">Unlink</button></form>` : ''}
+              </div>
+            </div>
+            <div class="grid grid-3" style="margin-top:12px">
+              <div class="mini-card">
+                <span class="kpi-label">Signal key sync</span>
+                <p style="margin:6px 0 0">${
+                  session.status === 'online'
+                    ? `<span class="badge badge-ok"><span class="dot"></span>Persisting</span>`
+                    : `<span class="badge badge-muted"><span class="dot"></span>Idle</span>`
+                }</p>
+                <div class="kpi-foot">Last bundle write ${escapeHtml(fmtAgo(session.updated_at))}</div>
+              </div>
+              <div class="mini-card">
+                <span class="kpi-label">Session status</span>
+                <p style="margin:6px 0 0">${badge(session.status)}</p>
+                <div class="kpi-foot">Worker ${workerEnabled ? 'enabled' : 'disabled'}</div>
+              </div>
+              <div class="mini-card">
+                <span class="kpi-label">Last connection event</span>
+                <p style="margin:6px 0 0" class="mono">${escapeHtml(lastEvent ? lastEvent.type : '—')}</p>
+                <div class="kpi-foot">${escapeHtml(lastEvent ? fmtAgo(lastEvent.created_at) : 'No events')}</div>
+              </div>
+            </div>
+            ${session.last_error ? `<div class="alert alert-bad" style="margin-top:12px;margin-bottom:0">${escapeHtml(session.last_error)}</div>` : ''}
+          </div>`;
+        })
+        .join('')
+    : `<div class="card"><div class="empty">No WhatsApp number linked yet. <a href="/linker">Open the Session Linker</a> to pair one.</div></div>`;
+
+  return layout({
+    title: 'WhatsApp Session',
+    user,
+    active: 'session',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>Claim a session</h2>
+          <p class="card-sub">Paste the session key produced by the Session Linker. The key is formatted <span class="mono">whizpoint!&lt;id&gt;</span>.</p>
+          <form method="post" action="/dashboard/session/claim">
+            <div class="field"><label for="session_key">Session key</label><input class="input mono" id="session_key" name="session_key" placeholder="whizpoint!abc123def456" required /></div>
+            <button class="btn" type="submit">Claim session</button>
+          </form>
+          <div class="alert alert-warn" style="margin-top:14px;margin-bottom:0">Never paste a session key from an untrusted chat, message forward or website. Keys are credentials.</div>
+        </div>
+        <div class="card">
+          <h2>How sessions work</h2>
+          <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:12.5px;line-height:1.8">
+            <li>Pairing happens in the isolated <a href="/linker">Session Linker</a> — never in the production worker.</li>
+            <li>The same key can be claimed once.</li>
+            <li>Reconnects after network drops and WhatsApp stream restarts are automatic.</li>
+            <li>A phone logout (401) stops retries; pair again to recover.</li>
+            <li>A replacement conflict (440) means another instance is using the same session.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="section-title">Linked sessions</div>
+      ${sessionCards}
+
+      <div class="card" style="margin-top:16px">
+        <h2>Connection event log</h2>
+        <p class="card-sub">Hydration, reconnects, conflicts, logouts and operator actions.</p>
+        <div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>${eventRows}</tbody></table></div>
+      </div>
+    `,
+  });
+}
+
+export function apiKeysPage({ user, keys, sessions, reveal, query }) {
+  const sessionOptions = sessions
+    .filter((session) => session.status !== 'revoked')
+    .map(
+      (session) =>
+        `<option value="${escapeHtml(session.id)}">${escapeHtml(displayPhone(session.phone) || session.id)} — ${escapeHtml(session.status)}</option>`,
+    )
+    .join('');
+
+  const revealHtml = reveal
+    ? `<div class="card" style="border-color:rgba(52,211,153,.45);margin-bottom:16px">
+        <h2>API key created</h2>
+        <p class="card-sub">Copy these now. The full key and webhook secret are shown only once.</p>
+        <div class="field"><label>API key</label><div class="code">${escapeHtml(reveal.key)}</div><div style="margin-top:8px">${copyButton(reveal.key, 'Copy API key')}</div></div>
+        ${
+          reveal.secret
+            ? `<div class="field"><label>Webhook secret</label><div class="code">${escapeHtml(reveal.secret)}</div><div style="margin-top:8px">${copyButton(reveal.secret, 'Copy secret')}</div></div>`
+            : ''
+        }
+        <div class="alert alert-warn" style="margin-bottom:0">Store the key in your server environment variables. Never place it in browser JavaScript or share it in WhatsApp.</div>
+      </div>`
+    : '';
+
+  const rows = keys.length
+    ? keys
+        .map((key) => {
+          let types = [];
+          try {
+            types = JSON.parse(key.allowed_types || '[]');
+          } catch {
+            types = [];
+          }
+          const session = sessions.find((item) => item.id === key.session_id);
+          return `<tr>
+            <td><strong>${escapeHtml(key.name)}</strong><div class="mono dim">${escapeHtml(key.key_prefix)}••••</div></td>
+            <td>${badge(key.status)}</td>
+            <td>${session ? `${escapeHtml(displayPhone(session.phone) || session.id)}<div class="dim">${badge(session.status)}</div>` : '<span class="dim">Not bound</span>'}</td>
+            <td>${key.webhook_url ? `<span class="mono">${escapeHtml(safeHost(key.webhook_url))}</span>` : '<span class="dim">None</span>'}</td>
+            <td>${escapeHtml(String(types.length))} types</td>
+            <td class="nowrap">${escapeHtml(key.last_used_at ? fmtAgo(key.last_used_at) : 'never')}</td>
+            <td class="right">
+              <details>
+                <summary class="btn btn-ghost btn-sm" style="display:inline-flex;padding:6px 10px">Manage</summary>
+                <form method="post" action="/dashboard/api-keys/${escapeHtml(key.id)}/update" style="min-width:280px;text-align:left">
+                  <div class="field"><label>Name</label><input class="input" name="name" value="${escapeHtml(key.name)}" required /></div>
+                  <div class="field"><label>WhatsApp session</label><select name="session_id"><option value="">— Not bound —</option>${sessionOptions.replace(
+                    `value="${escapeHtml(key.session_id || '')}"`,
+                    `value="${escapeHtml(key.session_id || '')}" selected`,
+                  )}</select></div>
+                  <div class="field"><label>Webhook URL</label><input class="input" name="webhook_url" value="${escapeHtml(key.webhook_url || '')}" placeholder="https://your-site.com/whizpoint-webhook" /></div>
+                  <div class="field"><label>Allowed message types</label><div class="checkbox-grid">${MESSAGE_TYPE_KEYS.map(
+                    (type) =>
+                      `<label class="check"><input type="checkbox" name="types" value="${type}" ${types.includes(type) ? 'checked' : ''}/> ${escapeHtml(MESSAGE_TYPES[type].label)}</label>`,
+                  ).join('')}</div></div>
+                  <div class="field"><label>Rate limit / minute</label><input class="input" name="rate_limit" type="number" min="10" max="6000" value="${escapeHtml(String(key.rate_limit_per_min || config.rateLimitPerMinute))}" /></div>
+                  <div class="btn-row">
+                    <button class="btn btn-sm" type="submit">Save changes</button>
+                    ${key.status === 'active' ? `<button class="btn btn-danger btn-sm" type="submit" formaction="/dashboard/api-keys/${escapeHtml(key.id)}/revoke" data-confirm="Revoke this API key? Requests using it will stop immediately." data-confirm-label="Revoke" data-confirm-danger="1">Revoke</button>` : ''}
+                  </div>
+                </form>
+              </details>
+            </td>
+          </tr>`;
+        })
+        .join('')
+    : `<tr><td colspan="7"><div class="empty">No API keys yet. Create one above.</div></td></tr>`;
+
+  return layout({
+    title: 'API Keys',
+    user,
+    active: 'keys',
+    body: `
+      ${flashFromQuery(query)}
+      ${revealHtml}
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>Create API key</h2>
+          <p class="card-sub">Each key belongs to one account, binds to one WhatsApp session and can restrict message types.</p>
+          <form method="post" action="/dashboard/api-keys">
+            <div class="field"><label for="name">Key name</label><input class="input" id="name" name="name" placeholder="Billing system" required /></div>
+            <div class="field"><label for="session_id">WhatsApp session</label>
+              <select id="session_id" name="session_id"><option value="">— Bind later —</option>${sessionOptions}</select>
+              <div class="hint">A key cannot send until it is bound to an online session.</div>
+            </div>
+            <div class="field"><label for="webhook_url">Webhook URL (optional)</label><input class="input" id="webhook_url" name="webhook_url" placeholder="https://your-site.com/whizpoint-webhook" /><div class="hint">Receives pay_now_clicked, cancel_clicked and delivered events.</div></div>
+            <div class="field"><label>Allowed message types</label><div class="checkbox-grid">${MESSAGE_TYPE_KEYS.map(
+              (type) => `<label class="check"><input type="checkbox" name="types" value="${type}" checked /> ${escapeHtml(MESSAGE_TYPES[type].label)}</label>`,
+            ).join('')}</div></div>
+            <div class="field"><label for="rate_limit">Rate limit per minute</label><input class="input" id="rate_limit" name="rate_limit" type="number" min="10" max="6000" value="${config.rateLimitPerMinute}" /></div>
+            <button class="btn" type="submit">Create key</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Security</h2>
+          <p class="card-sub">How keys are handled.</p>
+          <div class="stack">
+            <div class="alert alert-info" style="margin:0">Keys are stored as one-way hashes. We can never show an existing key again.</div>
+            <div class="rowline"><span>Transmission</span><span>HTTPS only</span></div>
+            <div class="rowline"><span>Rate limiting</span><span>Per key, per minute</span></div>
+            <div class="rowline"><span>Webhook signing</span><span>HMAC-SHA256 + shared secret</span></div>
+            <div class="rowline"><span>Key rotation</span><span>Create new, revoke old</span></div>
+          </div>
+          <div class="alert alert-warn" style="margin-top:14px;margin-bottom:0">Keep keys on your server. Browser-side keys can be copied by anyone who opens developer tools.</div>
+        </div>
+      </div>
+
+      <div class="section-title">Your API keys</div>
+      <div class="card"><div class="table-wrap"><table><thead><tr><th>Key</th><th>Status</th><th>Session</th><th>Webhook</th><th>Types</th><th>Last used</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
+    `,
+  });
+}
+
+export function templatesPage({ user, overrides, query }) {
+  const placeholderList = [
+    'customer_name',
+    'amount',
+    'invoice_ref',
+    'due_date',
+    'account_ref',
+    'package',
+    'pay_link',
+    'receipt_number',
+    'payment_date',
+    'service_status',
+    'expiry_date',
+    'valid_until',
+    'reason',
+    'business_name',
+    'support_url',
+    'channel_url',
+  ];
+
+  const typeCards = MESSAGE_TYPE_KEYS.map((type) => {
+    const meta = MESSAGE_TYPES[type];
+    const value = overrides[type] || '';
+    return `<div class="card">
+      <div class="split">
+        <div><h2>${escapeHtml(meta.label)}</h2><p class="card-sub" style="margin:0">${escapeHtml(meta.summary)}</p></div>
+        ${badge(type === 'receipt' ? 'delivered' : 'queued', type)}
+      </div>
+      <div class="pill-list" style="margin:10px 0 12px">
+        ${meta.required.map((field) => `<span class="pill">required: ${escapeHtml(field)}</span>`).join('')}
+        ${meta.recommends.map((field) => `<span class="pill">optional: ${escapeHtml(field)}</span>`).join('')}
+      </div>
+      <form method="post" action="/dashboard/templates">
+        <input type="hidden" name="type" value="${escapeHtml(type)}" />
+        <div class="field">
+          <label for="body_${type}">Message body${type === 'custom' ? ' (not used — custom text comes from the API request)' : ''}</label>
+          <textarea id="body_${type}" name="body" placeholder="Leave empty to use the built-in ${escapeHtml(meta.label)} layout" ${type === 'custom' ? 'disabled' : ''}>${escapeHtml(value)}</textarea>
+          <div class="hint">Use placeholders such as <span class="mono">{{customer_name}}</span> and <span class="mono">{{amount}}</span>. Buttons are added automatically.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" type="submit" ${type === 'custom' ? 'disabled' : ''}>Save template</button>
+      </form>
+    </div>`;
+  }).join('');
+
+  return layout({
+    title: 'Message Types',
+    user,
+    active: 'templates',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="card" style="margin-bottom:16px">
+        <h2>How WhatsApp buttons are chosen</h2>
+        <p class="card-sub">The message type from your API request selects the layout and action set. Whizpoint never invents a receipt or adds a payment button without the matching type.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Message type</th><th>Actions</th><th>Plain-text fallback</th></tr></thead>
+          <tbody>
+            <tr><td>Invoice / Expiry / Suspended</td><td>Pay Now + Support/Channel + Copy Reference (up to 3 CTA buttons)</td><td>PAY &lt;invoice_ref&gt; · payment link · support link</td></tr>
+            <tr><td>Receipt</td><td>Copy Receipt No., Support, View Channel</td><td>Receipt number, amount, invoice, support link</td></tr>
+            <tr><td>Restored / Welcome / Custom</td><td>Support, View Channel</td><td>Support and channel links</td></tr>
+          </tbody>
+        </table></div>
+        <div class="alert alert-info" style="margin-top:14px;margin-bottom:0">Each document is one message: the branded image, the full text and up to three call-to-action buttons together. Pay Now opens the secure M-Pesa page in one tap, the customer confirms the prompt on their phone, and the receipt arrives back in WhatsApp.</div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <h2>Available placeholders</h2>
+        <div class="pill-list">${placeholderList.map((item) => `<span class="pill mono">{{${escapeHtml(item)}}}</span>`).join('')}</div>
+      </div>
+
+      <div class="grid grid-2">${typeCards}</div>
+    `,
+  });
+}
+
+export function settingsPage({ user, query, payment = {}, supportPageUrl = '', emailStatus = {} }) {
+  const t = user.tenant || {};
+  const pay = {
+    enabled: Boolean(payment.enabled),
+    environment: payment.environment || 'sandbox',
+    transaction_type: payment.transaction_type || 'paybill',
+    shortcode: payment.shortcode || '',
+    till_number: payment.till_number || '',
+    has_consumer_key: Boolean(payment.has_consumer_key),
+    has_consumer_secret: Boolean(payment.has_consumer_secret),
+    has_passkey: Boolean(payment.has_passkey),
+    callback_url: payment.callback_url || '',
+  };
+  const secretPlaceholder = (flag, empty) => (flag ? 'Configured — leave blank to keep' : empty);
+
+  return layout({
+    title: 'Settings',
+    user,
+    active: 'settings',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="split" style="margin-bottom:16px">
+        <div>
+          <h2 style="margin:0">Settings</h2>
+          <p class="muted" style="margin:4px 0 0">Business branding, documents and the M-Pesa payment rail used by Pay Now.</p>
+        </div>
+        ${pay.enabled ? badge('online', 'M-Pesa enabled') : badge('degraded', 'M-Pesa not enabled')}
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>Business profile</h2>
+          <p class="card-sub">Used in message footers, WhatsApp buttons and on the branded image statements.</p>
+          <form method="post" action="/dashboard/settings">
+            <div class="field"><label for="business_name">Business name</label><input class="input" id="business_name" name="business_name" value="${escapeHtml(t.businessName || '')}" required /></div>
+            <div class="grid grid-2">
+              <div class="field"><label for="website">Website</label><input class="input" id="website" name="website" type="url" value="${escapeHtml(t.website || '')}" placeholder="https://your-site.com" /></div>
+              <div class="field"><label for="email">Contact email</label><input class="input" id="email" name="email" type="email" value="${escapeHtml(t.email || '')}" placeholder="support@your-site.com" /></div>
+            </div>
+            <div class="grid grid-2">
+              <div class="field"><label for="phone">Contact phone</label><input class="input" id="phone" name="phone" value="${escapeHtml(t.phone || '')}" placeholder="+254 7XX XXX XXX" /></div>
+              <div class="field"><label for="accent_color">Brand colour</label><input class="input" id="accent_color" name="accent_color" type="color" value="${escapeHtml(t.accentColor || '#1d4ed8')}" style="padding:4px;height:42px" /></div>
+            </div>
+            <div class="field"><label for="address">Address line</label><input class="input" id="address" name="address" value="${escapeHtml(t.address || '')}" placeholder="Nairobi, Kenya" /></div>
+            <div class="field"><label for="support_url">Support URL</label><input class="input" id="support_url" name="support_url" value="${escapeHtml(t.supportUrl || '')}" placeholder="https://your-site.com/support" /><div class="hint">Used for the Support button. Must be HTTPS.</div></div>
+            <div class="field"><label for="channel_url">WhatsApp Channel URL</label><input class="input" id="channel_url" name="channel_url" value="${escapeHtml(t.channelUrl || '')}" placeholder="https://whatsapp.com/channel/..." /><div class="hint">Optional. Used for the View Channel button.</div></div>
+            <div class="field"><label for="timezone">Timezone</label><select id="timezone" name="timezone">
+              ${['Africa/Nairobi', 'Africa/Kampala', 'Africa/Dar_es_Salaam', 'Africa/Kigali', 'UTC']
+                .map(
+                  (zone) =>
+                    `<option value="${zone}" ${t.timezone === zone ? 'selected' : ''}>${zone.replace('_', ' ')}</option>`,
+                )
+                .join('')}
+            </select></div>
+            <button class="btn" type="submit">Save profile</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Integration details</h2>
+          <p class="card-sub">Use these values in your server code.</p>
+          <div class="rowline"><span>API base URL</span><span class="mono">${escapeHtml(config.publicUrl)}</span></div>
+          <div class="rowline"><span>Send endpoint</span><span class="mono">POST /api/v1/messages</span></div>
+          <div class="rowline"><span>Status endpoint</span><span class="mono">GET /api/v1/messages/:id</span></div>
+          <div class="rowline"><span>Test number</span><span class="mono">${escapeHtml(config.testNumber)}</span></div>
+          <div class="rowline"><span>Webhook events</span><span class="mono">pay_now_clicked · cancel_clicked · delivered</span></div>
+          ${supportPageUrl ? `<div class="field" style="margin-top:14px"><label>Your public support page</label><div class="rowline" style="margin-top:0"><span class="mono" style="word-break:break-all">${escapeHtml(supportPageUrl)}</span>${copyButton(supportPageUrl, 'Copy link')}</div><div class="hint">Customers open this page from the Support button on your WhatsApp messages to raise a support ticket. Leave “Support URL” empty to use it, or set a custom URL to override. Tickets land in <a href="/dashboard/tickets">Support Tickets</a>.</div></div>` : ''}
+          <div style="margin-top:12px"><a class="btn btn-ghost btn-sm" href="/docs">Open integration docs</a></div>
+          <div class="alert alert-info" style="margin-top:16px;margin-bottom:0">Every invoice, receipt and notice is followed by a high-resolution branded image with your business name, contacts and colour.</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="split" style="align-items:flex-start">
+          <div>
+            <h2 style="margin:0">M-Pesa payments (Daraja STK push)</h2>
+            <p class="card-sub" style="margin-top:4px">Let customers pay from the Pay Now button, or by replying PAY &lt;invoice_ref&gt; in WhatsApp. They confirm the M-Pesa number, approve the STK prompt, and the receipt returns automatically in WhatsApp.</p>
+          </div>
+          ${pay.enabled ? badge('online', 'Enabled') : badge('degraded', 'Disabled')}
+        </div>
+        <form method="post" action="/dashboard/settings/payments">
+          <div class="field" style="display:flex;gap:10px;align-items:center">
+            <input type="checkbox" id="pay_enabled" name="enabled" value="on" ${pay.enabled ? 'checked' : ''} />
+            <label for="pay_enabled" style="margin:0">Enable M-Pesa STK push on invoice, reminder and suspension messages</label>
+          </div>
+          <div class="grid grid-2">
+            <div class="field"><label for="environment">Daraja environment</label><select id="environment" name="environment">
+              <option value="sandbox" ${pay.environment === 'sandbox' ? 'selected' : ''}>Sandbox (testing)</option>
+              <option value="production" ${pay.environment === 'production' ? 'selected' : ''}>Production (live)</option>
+            </select></div>
+            <div class="field"><label for="transaction_type">Collection type</label><select id="transaction_type" name="transaction_type">
+              <option value="paybill" ${pay.transaction_type === 'paybill' ? 'selected' : ''}>Paybill (CustomerPayBillOnline)</option>
+              <option value="buygoods" ${pay.transaction_type === 'buygoods' ? 'selected' : ''}>Buy Goods / Till (CustomerBuyGoodsOnline)</option>
+            </select><div class="hint">Paybill uses the Paybill number. Buy Goods uses two different numbers: the store/head-office shortcode and the till number.</div></div>
+          </div>
+          <div class="grid grid-2">
+            <div class="field"><label for="shortcode" id="shortcode_label">Paybill / Store shortcode (BusinessShortCode)</label><input class="input" id="shortcode" name="shortcode" inputmode="numeric" value="${escapeHtml(pay.shortcode)}" placeholder="e.g. 174379" /><div class="hint" id="shortcode_hint">For Paybill this is the Paybill number. For Buy Goods this is the store / head-office number, not the till number.</div></div>
+            <div class="field" id="till_field"><label for="till_number">Till number (PartyB)</label><input class="input" id="till_number" name="till_number" inputmode="numeric" value="${escapeHtml(pay.till_number || '')}" placeholder="e.g. 5023456" /><div class="hint">Buy Goods only. This is the till number that receives the money and must be different from the store shortcode.</div></div>
+          </div>
+          <div class="grid grid-2">
+            <div class="field"><label for="consumer_key">Consumer key</label><input class="input" id="consumer_key" name="consumer_key" autocomplete="off" placeholder="${escapeHtml(secretPlaceholder(pay.has_consumer_key, 'Daraja consumer key'))}" /></div>
+            <div class="field"><label for="consumer_secret">Consumer secret</label><input class="input" id="consumer_secret" name="consumer_secret" type="password" autocomplete="new-password" placeholder="${escapeHtml(secretPlaceholder(pay.has_consumer_secret, 'Daraja consumer secret'))}" /></div>
+          </div>
+          <div class="field"><label for="passkey">Lipa na M-Pesa passkey</label><input class="input" id="passkey" name="passkey" type="password" autocomplete="new-password" placeholder="${escapeHtml(secretPlaceholder(pay.has_passkey, 'Daraja passkey'))}" /><div class="hint">Credentials are encrypted with AES-256-GCM before they are stored.</div></div>
+          <div class="field"><label for="callback_url">Callback URL</label><input class="input mono" id="callback_url" value="${escapeHtml(pay.callback_url || 'Save once to generate')}" readonly /><div class="hint">Generated automatically from your public URL. Give this to Safaricom only if the portal asks for it.</div></div>
+          <div class="alert alert-info" style="margin-top:0">Pay Now opens the secure payment page in one tap, or the customer can reply <strong>PAY &lt;invoice_ref&gt;</strong> in WhatsApp and pay without leaving the chat: they send their M-Pesa number, approve the STK prompt, and the receipt is sent back in WhatsApp. No callback URL is forwarded to your billing system - your existing paybill/till detection keeps renewing accounts.</div>
+          <button class="btn" type="submit">Save payment settings</button>
+        </form>
+        <script>
+          (function () {
+            var type = document.getElementById('transaction_type');
+            var till = document.getElementById('till_field');
+            var label = document.getElementById('shortcode_label');
+            if (!type || !till || !label) return;
+            function sync() {
+              var buy = type.value === 'buygoods';
+              till.style.display = buy ? '' : 'none';
+              label.textContent = buy
+                ? 'Store / head-office shortcode (BusinessShortCode)'
+                : 'Paybill number (BusinessShortCode)';
+            }
+            type.addEventListener('change', sync);
+            sync();
+          })();
+        </script>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="split" style="align-items:flex-start">
+          <div>
+            <h2 style="margin:0">Email alerts (Brevo)</h2>
+            <p class="card-sub" style="margin-top:4px">Disconnection, logout (401), conflict (440), recovery and new support ticket notifications sent via Brevo.</p>
+          </div>
+          ${emailStatus.configured ? badge('online', 'Configured') : badge('degraded', 'Not configured')}
+        </div>
+        <div class="rowline"><span>Sender address</span><span class="mono">${escapeHtml(emailStatus.fromEmail || 'Not set')}</span></div>
+        <div class="rowline"><span>Alert override (ALERT_EMAIL)</span><span class="mono">${escapeHtml(emailStatus.alertEmail || 'Uses contact & owner email')}</span></div>
+        <div class="rowline"><span>Disconnect grace delay</span><span class="mono">${escapeHtml(String(emailStatus.delaySeconds ?? 60))}s</span></div>
+        <form method="post" action="/dashboard/settings/test-email" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <div class="field" style="flex:1;min-width:220px;margin:0">
+            <label for="test_email_to">Send test alert to</label>
+            <input class="input" id="test_email_to" name="to" type="email" value="${escapeHtml(t.email || emailStatus.alertEmail || user.email || '')}" placeholder="you@whizpoint.app" required />
+          </div>
+          <button class="btn btn-ghost" type="submit" ${emailStatus.configured ? '' : 'disabled'}>Send test email</button>
+        </form>
+      </div>
+    `,
+  });
+}
+
+const TEST_FIELDS = {
+  customer_name: {
+    label: 'Customer name',
+    placeholder: 'Amina Wanjiku',
+    show: ['invoice', 'receipt', 'expiry_reminder', 'suspended', 'reconnected', 'welcome'],
+    required: [],
+  },
+  amount: {
+    label: 'Amount (KES)',
+    placeholder: '2500',
+    show: ['invoice', 'receipt', 'expiry_reminder', 'suspended'],
+    required: ['invoice', 'receipt', 'expiry_reminder'],
+  },
+  invoice_ref: {
+    label: 'Invoice reference',
+    placeholder: 'INV-2048',
+    show: ['invoice', 'receipt', 'expiry_reminder', 'suspended', 'reconnected'],
+    required: ['invoice', 'expiry_reminder'],
+  },
+  receipt_number: {
+    label: 'M-Pesa receipt number',
+    placeholder: 'SFH4X2K9LP',
+    show: ['receipt'],
+    required: ['receipt'],
+  },
+  account_ref: {
+    label: 'Account reference',
+    placeholder: 'WP-10023',
+    show: ['invoice', 'receipt', 'expiry_reminder', 'suspended', 'welcome'],
+    required: ['suspended'],
+  },
+  package: {
+    label: 'Package / plan',
+    placeholder: 'Home 10Mbps',
+    show: ['invoice', 'receipt', 'expiry_reminder', 'suspended', 'reconnected', 'welcome'],
+    required: [],
+  },
+  due_date: { label: 'Due date', type: 'date', show: ['invoice', 'suspended'], required: [] },
+  expiry_date: { label: 'Expiry date', type: 'date', show: ['expiry_reminder'], required: ['expiry_reminder'] },
+  valid_until: { label: 'Valid until', type: 'date', show: ['reconnected', 'welcome'], required: [] },
+  payment_date: { label: 'Payment date', type: 'date', show: ['receipt'], required: [] },
+  pay_link: {
+    label: 'Payment link',
+    placeholder: 'https://pay.whizpoint.app/INV-2048',
+    type: 'url',
+    show: ['invoice', 'expiry_reminder', 'suspended'],
+    required: [],
+  },
+  reason: { label: 'Reason', placeholder: 'Payment overdue by 5 days', show: ['suspended'], required: [] },
+  text: { label: 'Custom message text', type: 'textarea', show: ['custom'], required: ['custom'] },
+};
+
+const TEST_FIELD_META = {};
+for (const [name, def] of Object.entries(TEST_FIELDS)) {
+  TEST_FIELD_META[name] = { show: def.show, required: def.required };
+}
+
+function testPreview(rendered) {
+  if (!rendered) return '';
+  const buttons = (rendered.buttons || [])
+    .map((button) => {
+      const mark = button.type === 'cta_url' ? ' ↗' : button.type === 'cta_copy' ? ' ⧉' : '';
+      return `<span class="pill">${escapeHtml(button.text)}${mark}</span>`;
+    })
+    .join('');
+  return `<div class="wa-preview">
+      <div class="wa-preview-head">${escapeHtml(rendered.title || 'Message')}</div>
+      <div class="wa-preview-body">${escapeHtml(rendered.body || '')}</div>
+      <div class="wa-preview-foot">${escapeHtml(rendered.footer || '')}</div>
+      ${buttons ? `<div class="pill-list" style="margin-top:10px">${buttons}</div>` : ''}
+    </div>`;
+}
+
+export function testPage({ user, sessions, values = {}, result = null, query }) {
+  const online = sessions.find((session) => session.liveStatus === 'online');
+  const type = isMessageTypeKey(values.type) ? values.type : 'invoice';
+
+  const fieldHtml = Object.entries(TEST_FIELDS)
+    .map(([name, def]) => {
+      const value = values[name] != null ? String(values[name]) : '';
+      const common = `class="input" id="tf_${name}" name="${name}"`;
+      let control;
+      if (def.type === 'textarea') {
+        control = `<textarea ${common} rows="4" placeholder="${escapeHtml(def.placeholder || '')}">${escapeHtml(value)}</textarea>`;
+      } else if (def.type === 'date') {
+        control = `<input ${common} type="date" value="${escapeHtml(value)}" />`;
+      } else if (def.type === 'url') {
+        control = `<input ${common} type="url" placeholder="${escapeHtml(def.placeholder || '')}" value="${escapeHtml(value)}" />`;
+      } else {
+        control = `<input ${common} type="text" placeholder="${escapeHtml(def.placeholder || '')}" value="${escapeHtml(value)}" />`;
+      }
+      return `<div class="field test-field" data-name="${name}" data-show="${def.show.join(' ')}" data-required="${def.required.join(' ')}">
+        <label for="tf_${name}">${escapeHtml(def.label)}<span class="req-mark" data-req> *</span></label>
+        ${control}
+      </div>`;
+    })
+    .join('');
+
+  const typeOptions = MESSAGE_TYPE_KEYS.map(
+    (key) =>
+      `<option value="${key}" ${key === type ? 'selected' : ''}>${escapeHtml(MESSAGE_TYPES[key].label)}</option>`,
+  ).join('');
+
+  let resultHtml = '';
+  if (result) {
+    if (result.kind === 'error') {
+      resultHtml = `<div class="alert alert-bad"><strong>Could not send.</strong> ${escapeHtml(result.error)}</div>`;
+    } else {
+      const sent = result.kind === 'sent';
+      const meta = sent
+        ? `<dt>Recipient</dt><dd class="mono">${escapeHtml(displayPhone(result.to))}</dd>
+           <dt>Sent from</dt><dd class="mono">${escapeHtml(displayPhone(result.session?.phone || ''))}</dd>
+           <dt>WhatsApp message ID</dt><dd class="mono">${escapeHtml(result.waId || '—')}</dd>
+           ${result.docWaId ? `<dt>Branded image</dt><dd class="mono">${escapeHtml(result.docWaId)}</dd>` : `<dt>Branded image</dt><dd class="muted">Not attached for this type</dd>`}`
+        : `<dt>Recipient</dt><dd class="mono">${escapeHtml(displayPhone(result.to))}</dd>
+           <dt>Message type</dt><dd>${escapeHtml(MESSAGE_TYPES[result.type]?.label || result.type)}</dd>`;
+      resultHtml = `<div class="card" style="margin-bottom:16px">
+        <div class="alert ${sent ? 'alert-ok' : 'alert-info'}" style="margin-top:0">
+          ${sent ? 'Test message accepted by WhatsApp.' : 'Preview only — nothing was sent yet.'}
+        </div>
+        ${testPreview(result.rendered)}
+        <dl class="kv" style="margin-top:14px">${meta}</dl>
+      </div>`;
+    }
+  }
+
+  const sessionBanner = online
+    ? `<div class="alert alert-ok" style="margin-top:0">Sending from <strong>${escapeHtml(displayPhone(online.phone || ''))}</strong> · session <span class="mono">${escapeHtml(online.id)}</span></div>`
+    : `<div class="alert alert-warn" style="margin-top:0;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+        <span>No WhatsApp session is online right now. Reconnect it, or link a number if you haven't yet.</span>
+        <span class="btn-row" style="margin:0">
+          <form method="post" action="/dashboard/test/reconnect" style="margin:0"><button class="btn btn-sm" type="submit">Reconnect session</button></form>
+          <a class="btn btn-ghost btn-sm" href="/dashboard/session">Session settings</a>
+        </span>
+      </div>`;
+
+  return layout({
+    title: 'Test Sender',
+    user,
+    active: 'test',
+    body: `
+      ${flashFromQuery(query)}
+      <style>
+        .wa-preview{background:linear-gradient(180deg,#f4f8ff,#eef3ff);border:1px solid #dbe5f6;border-radius:16px;padding:16px;max-width:520px}
+        .wa-preview-head{font-weight:800;color:#0f2557;margin-bottom:8px;font-size:14px}
+        .wa-preview-body{white-space:pre-wrap;font-size:13.5px;line-height:1.55;color:#1d2939}
+        .wa-preview-foot{margin-top:10px;padding-top:8px;border-top:1px dashed #cdd8ea;font-size:11.5px;color:#667085}
+        .test-field[data-name="text"]{grid-column:1/-1}
+        .req-mark{color:#c0392b;font-weight:700}
+      </style>
+      <div class="split" style="margin-bottom:16px">
+        <div>
+          <h2 style="margin:0">Test Sender</h2>
+          <p class="muted" style="margin:4px 0 0">Send any message type to any number to confirm your linked WhatsApp session works end to end.</p>
+        </div>
+        ${online ? badge('online', 'Session online') : badge('degraded', 'No session online')}
+      </div>
+
+      ${resultHtml}
+
+      <div class="card" style="margin-bottom:16px">
+        <h2>Session</h2>
+        ${sessionBanner}
+      </div>
+
+      <form method="post" action="/dashboard/test" id="test-form">
+        <div class="card">
+          <h2>Compose test message</h2>
+          <p class="card-sub">Preview first to check exactly what the customer will see. Nothing is charged from your message log until sent.</p>
+          <div class="grid grid-2">
+            <div class="field">
+              <label for="to">Recipient number</label>
+              <input class="input" id="to" name="to" type="tel" value="${escapeHtml(values.to != null ? values.to : config.testNumber)}" placeholder="0722 000 000" required />
+              <div class="hint">Accepts 07…, 254…, +254… or a full international number.</div>
+            </div>
+            <div class="field">
+              <label for="msg_type">Message type</label>
+              <select id="msg_type" name="type">${typeOptions}</select>
+              <div class="hint">The type decides the layout and the WhatsApp buttons.</div>
+            </div>
+          </div>
+          <div class="grid grid-2" id="test-fields">${fieldHtml}</div>
+          <div class="btn-row" style="margin-top:6px">
+            <button class="btn" type="submit" name="action" value="send">Send test message</button>
+            <button class="btn btn-ghost" type="submit" name="action" value="preview" formmethod="get" formaction="/dashboard/test">Preview only</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="fill-sample">Fill sample data</button>
+          </div>
+        </div>
+      </form>
+
+      <script>
+        (function () {
+          var META = ${JSON.stringify(TEST_FIELD_META)};
+          var form = document.getElementById('test-form');
+          var typeSel = document.getElementById('msg_type');
+          if (!form || !typeSel) return;
+          var fields = Array.prototype.slice.call(form.querySelectorAll('.test-field'));
+
+          function apply() {
+            var type = typeSel.value;
+            fields.forEach(function (field) {
+              var name = field.getAttribute('data-name');
+              var meta = META[name] || { show: [], required: [] };
+              var visible = meta.show.indexOf(type) !== -1;
+              var req = visible && meta.required.indexOf(type) !== -1;
+              field.style.display = visible ? '' : 'none';
+              var input = field.querySelector('input, textarea, select');
+              if (input) {
+                if (req) input.setAttribute('required', 'required');
+                else input.removeAttribute('required');
+              }
+              var mark = field.querySelector('[data-req]');
+              if (mark) mark.style.display = req ? '' : 'none';
+            });
+          }
+
+          var samples = {
+            invoice: { customer_name: 'Amina Wanjiku', amount: '2500', invoice_ref: 'INV-2048', account_ref: 'WP-10023', package: 'Home 10Mbps', due_date: '2026-12-20', pay_link: 'https://pay.whizpoint.app/INV-2048' },
+            receipt: { customer_name: 'Amina Wanjiku', amount: '2500', receipt_number: 'SFH4X2K9LP', invoice_ref: 'INV-2048', account_ref: 'WP-10023', package: 'Home 10Mbps', payment_date: '2026-12-09' },
+            expiry_reminder: { customer_name: 'Amina Wanjiku', amount: '2500', invoice_ref: 'INV-2048', expiry_date: '2026-12-15', account_ref: 'WP-10023', package: 'Home 10Mbps', pay_link: 'https://pay.whizpoint.app/INV-2048' },
+            suspended: { customer_name: 'Amina Wanjiku', account_ref: 'WP-10023', invoice_ref: 'INV-2048', amount: '2500', due_date: '2026-12-05', reason: 'Payment overdue by 5 days' },
+            reconnected: { customer_name: 'Amina Wanjiku', package: 'Home 10Mbps', valid_until: '2027-01-09', invoice_ref: 'INV-2048' },
+            welcome: { customer_name: 'Amina Wanjiku', package: 'Home 10Mbps', account_ref: 'WP-10023', valid_until: '2027-01-09' },
+            custom: { text: 'This is a test notification from Whizpoint. If you can read this, your WhatsApp session is working.' }
+          };
+
+          typeSel.addEventListener('change', apply);
+          apply();
+
+          var fill = document.getElementById('fill-sample');
+          if (fill) {
+            fill.addEventListener('click', function () {
+              var sample = samples[typeSel.value] || {};
+              Object.keys(sample).forEach(function (name) {
+                var input = form.querySelector('[name="' + name + '"]');
+                if (input) input.value = sample[name];
+              });
+            });
+          }
+        })();
+      </script>
+    `,
+  });
+}
+
+function isMessageTypeKey(value) {
+  return MESSAGE_TYPE_KEYS.includes(value);
+}
+
+export function messagesPage({ user, rows, filters, stats = null, query, page, hasNext }) {
+  const typeOptions = ['', ...MESSAGE_TYPE_KEYS]
+    .map(
+      (type) =>
+        `<option value="${escapeHtml(type)}" ${filters.type === type ? 'selected' : ''}>${escapeHtml(type ? MESSAGE_TYPES[type].label : 'All types')}</option>`,
+    )
+    .join('');
+  const statusOptions = ['', 'queued', 'sending', 'sent', 'delivered', 'failed']
+    .map(
+      (status) =>
+        `<option value="${status}" ${filters.status === status ? 'selected' : ''}>${status ? status[0].toUpperCase() + status.slice(1) : 'All statuses'}</option>`,
+    )
+    .join('');
+
+  const rowsHtml = rows.length
+    ? rows
+        .map(
+          (row) => `<tr>
+            <td class="nowrap">${escapeHtml(fmtDate(row.created_at, user.tenant.timezone))}</td>
+            <td class="mono">${escapeHtml(displayPhone(row.to_phone))}</td>
+            <td>${escapeHtml(MESSAGE_TYPES[row.type]?.label || row.type)}</td>
+            <td class="mono">${escapeHtml(row.caller_reference || '—')}</td>
+            <td>${badge(row.status)}</td>
+            <td class="mono">${escapeHtml(row.campaign_id ? String(row.campaign_id).slice(0, 12) : '—')}</td>
+            <td class="right">${escapeHtml(String(row.attempts))}</td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="/dashboard/messages/${escapeHtml(row.id)}">View</a></td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="8"><div class="empty">No messages match these filters.</div></td></tr>`;
+
+  const baseParams = new URLSearchParams();
+  if (filters.q) baseParams.set('q', filters.q);
+  if (filters.type) baseParams.set('type', filters.type);
+  if (filters.status) baseParams.set('status', filters.status);
+  if (filters.from) baseParams.set('from', filters.from);
+  if (filters.to) baseParams.set('to', filters.to);
+  const statCard = (label, value, hint) =>
+    `<div class="card" style="padding:16px"><div class="muted" style="font-size:12px">${label}</div><div style="font-size:26px;font-weight:800">${value}</div><div class="muted" style="font-size:12px">${hint}</div></div>`;
+  const statsHtml = stats
+    ? `<div class="grid grid-4" style="margin-bottom:16px">
+        ${statCard('Messages (filtered)', stats.total, `${stats.failed} failed · ${stats.queued} queued`)}
+        ${statCard('Delivered', stats.delivered, `${stats.total ? ((stats.delivered / stats.total) * 100).toFixed(1) : '0.0'}% delivery rate`)}
+        ${statCard('Paid payments', stats.paidCount, 'via Pay Now / PAY flow')}
+        ${statCard('Revenue collected', `KES ${Number(stats.paidRevenue || 0).toLocaleString('en-KE')}`, 'successful M-Pesa payments')}
+      </div>`
+    : '';
+  const prevQuery = new URLSearchParams(baseParams);
+  prevQuery.set('page', String(Math.max(1, page - 1)));
+  const nextQuery = new URLSearchParams(baseParams);
+  nextQuery.set('page', String(page + 1));
+
+  return layout({
+    title: 'Message Log',
+    user,
+    active: 'messages',
+    body: `
+      ${flashFromQuery(query)}
+      ${statsHtml}
+      <div class="card" style="margin-bottom:16px">
+        <form method="get" action="/dashboard/messages">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label for="q">Search</label><input class="input" id="q" name="q" value="${escapeHtml(filters.q || '')}" placeholder="phone, reference, message id" /></div>
+            <div class="field" style="margin:0"><label for="type">Type</label><select id="type" name="type">${typeOptions}</select></div>
+            <div class="field" style="margin:0"><label for="status">Status</label><select id="status" name="status">${statusOptions}</select></div>
+            <div class="field" style="margin:0"><label for="from">From</label><input class="input" id="from" type="date" name="from" value="${escapeHtml(filters.from || '')}" /></div>
+            <div class="field" style="margin:0"><label for="to">To</label><input class="input" id="to" type="date" name="to" value="${escapeHtml(filters.to || '')}" /></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end;gap:8px"><button class="btn" type="submit">Filter</button><a class="btn btn-ghost" href="/dashboard/messages">Reset</a></div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="split"><div><h2>Delivery report</h2><p class="card-sub" style="margin:0">Every outbound document with delivery status. Page ${page} · ${rows.length} shown</p></div><div class="btn-row"><a class="btn btn-sm" href="/dashboard/messages/export.xlsx${baseParams.toString() ? `?${baseParams.toString()}` : ''}">Export report (.xlsx)</a><span class="pill">${rows.length} on this page</span></div></div>
+        <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Created</th><th>To</th><th>Type</th><th>Reference</th><th>Status</th><th>Campaign</th><th class="right">Attempts</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
+        <div class="split" style="margin-top:12px">
+          <div>${page > 1 ? `<a class="btn btn-ghost btn-sm" href="/dashboard/messages?${prevQuery.toString()}">Previous</a>` : ''}</div>
+          <div>${hasNext ? `<a class="btn btn-ghost btn-sm" href="/dashboard/messages?${nextQuery.toString()}">Next</a>` : ''}</div>
+        </div>
+      </div>
+    `,
+  });
+}
+
+export function messageDetailPage({ user, message, events, deliveries, query }) {
+  const rendered = message.rendered || {};
+  const payload = message.payload || {};
+  return layout({
+    title: 'Message detail',
+    user,
+    active: 'messages',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="split" style="margin-bottom:14px">
+        <div><h2 class="mono">${escapeHtml(message.id)}</h2><p class="muted">${escapeHtml(MESSAGE_TYPES[message.type]?.label || message.type)} · ${escapeHtml(displayPhone(message.to_phone))}</p></div>
+        <div class="btn-row">
+          <a class="btn btn-ghost btn-sm" href="/dashboard/messages">Back to log</a>
+          <form method="post" action="/dashboard/messages/${escapeHtml(message.id)}/resend"><button class="btn btn-sm" type="submit">Resend message</button></form>
+        </div>
+      </div>
+      <div class="grid grid-2">
+        <div class="card">
+          <h2>Delivery</h2>
+          <div class="kv" style="margin-top:10px">
+            <dt>Status</dt><dd>${badge(message.status)}</dd>
+            <dt>Reference</dt><dd class="mono">${escapeHtml(message.caller_reference || '—')}</dd>
+            <dt>WhatsApp message ID</dt><dd class="mono">${escapeHtml(message.wa_message_id || '—')}</dd>
+            <dt>Attempts</dt><dd>${escapeHtml(String(message.attempts))}</dd>
+            <dt>Created</dt><dd>${escapeHtml(fmtDate(message.created_at, user.tenant.timezone))}</dd>
+            <dt>Updated</dt><dd>${escapeHtml(fmtDate(message.updated_at, user.tenant.timezone))}</dd>
+            <dt>Error</dt><dd>${escapeHtml(message.error || '—')}</dd>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Rendered message</h2>
+          <p class="card-sub">Exactly what the subscriber receives.</p>
+          <div class="code" style="white-space:pre-wrap">${escapeHtml(rendered.body || '')}</div>
+          <div class="pill-list" style="margin-top:10px">
+            ${(rendered.buttons || []).map((button) => `<span class="pill">${escapeHtml(button.text)} · ${escapeHtml(button.type)}</span>`).join('') || '<span class="pill">No buttons</span>'}
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-2" style="margin-top:16px">
+        <div class="card">
+          <h2>Button events</h2>
+          ${events.length
+            ? `<div class="table-wrap"><table><thead><tr><th>Time</th><th>Action</th><th>Phone</th></tr></thead><tbody>${events
+                .map(
+                  (event) =>
+                    `<tr><td>${escapeHtml(fmtDate(event.created_at, user.tenant.timezone))}</td><td>${badge('active', event.action)}</td><td class="mono">${escapeHtml(event.phone || '')}</td></tr>`,
+                )
+                .join('')}</tbody></table></div>`
+            : '<div class="empty">No button events recorded.</div>'}
+        </div>
+        <div class="card">
+          <h2>Webhook deliveries</h2>
+          ${deliveries.length
+            ? `<div class="table-wrap"><table><thead><tr><th>Event</th><th>Status</th><th>Attempts</th><th>Response</th></tr></thead><tbody>${deliveries
+                .map(
+                  (row) =>
+                    `<tr><td class="mono">${escapeHtml(row.event)}</td><td>${badge(row.status)}</td><td>${escapeHtml(String(row.attempts))}</td><td class="mono">${escapeHtml(row.response_code ? String(row.response_code) : row.last_error || '—')}</td></tr>`,
+                )
+                .join('')}</tbody></table></div>`
+            : '<div class="empty">No webhook deliveries for this message.</div>'}
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h2>Request payload</h2>
+        <div class="code">${escapeHtml(JSON.stringify(payload, null, 2))}</div>
+      </div>
+    `,
+  });
+}
+
+export function customersPage({ user, rows, filters, stats, query, page, hasNext }) {
+  const statusOptions = ['', 'active', 'suspended', 'expired']
+    .map(
+      (s) =>
+        `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s ? s[0].toUpperCase() + s.slice(1) : 'All statuses'}</option>`,
+    )
+    .join('');
+  const bulkTypeOptions = ['invoice', 'expiry_reminder', 'suspended', 'welcome', 'custom']
+    .map((type) => `<option value="${type}">${escapeHtml(MESSAGE_TYPES[type].label)}</option>`)
+    .join('');
+
+  const expiryLabel = (value) => {
+    if (!value) return '—';
+    const days = Math.floor((new Date(`${value}T00:00:00Z`) - new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z')) / 86400000);
+    if (Number.isNaN(days)) return escapeHtml(value);
+    if (days < 0) return `${escapeHtml(value)} <span class="pill">expired ${-days}d ago</span>`;
+    if (days === 0) return `${escapeHtml(value)} <span class="pill">expires today</span>`;
+    if (days <= 7) return `${escapeHtml(value)} <span class="pill">in ${days}d</span>`;
+    return escapeHtml(value);
+  };
+
+  const amountLabel = (value) =>
+    value == null || value === '' ? '—' : `KES ${Number(value).toLocaleString('en-KE')}`;
+
+  const rowsHtml = rows.length
+    ? rows
+        .map(
+          (c) => `<tr>
+            <td><input type="checkbox" name="customer_ids" value="${escapeHtml(c.id)}" /></td>
+            <td>
+              <strong>${escapeHtml(c.customer_name || '—')}</strong>
+              ${c.opt_out ? ' <span class="pill">opted out</span>' : ''}
+              <details style="margin-top:6px">
+                <summary class="muted" style="cursor:pointer;font-size:12px">Edit</summary>
+                <div class="grid grid-2" style="margin-top:8px;min-width:280px">
+                  <input class="input" name="customer_name" value="${escapeHtml(c.customer_name || '')}" placeholder="Customer name" />
+                  <input class="input" name="phone" value="${escapeHtml(c.phone || '')}" placeholder="Phone e.g. 0740…" />
+                  <input class="input" name="account_ref" value="${escapeHtml(c.account_ref || '')}" placeholder="Account ref" />
+                  <input class="input" name="package" value="${escapeHtml(c.package || '')}" placeholder="Package" />
+                  <input class="input" name="amount" type="number" min="0" step="any" value="${escapeHtml(c.amount ?? '')}" placeholder="Amount (KES)" />
+                  <input class="input" name="invoice_ref" value="${escapeHtml(c.invoice_ref || '')}" placeholder="Invoice ref" />
+                  <input class="input" name="expiry_date" type="date" value="${escapeHtml(c.expiry_date || '')}" />
+                  <select class="input" name="status">
+                    ${['active', 'suspended', 'expired'].map((s) => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                  </select>
+                </div>
+                <button class="btn btn-sm" style="margin-top:8px" type="submit" formaction="/dashboard/customers/${escapeHtml(c.id)}/update">Save changes</button>
+              </details>
+            </td>
+            <td class="mono">${escapeHtml(displayPhone(c.phone))}</td>
+            <td class="mono">${escapeHtml(c.account_ref || '—')}</td>
+            <td>${escapeHtml(c.package || '—')}</td>
+            <td class="right">${escapeHtml(amountLabel(c.amount))}</td>
+            <td class="mono">${escapeHtml(c.invoice_ref || '—')}</td>
+            <td class="nowrap">${expiryLabel(c.expiry_date)}</td>
+            <td>${badge(c.status)}</td>
+            <td class="nowrap">
+              <a class="btn btn-ghost btn-sm" href="/dashboard/messages?q=${encodeURIComponent(c.phone)}">Messages</a>
+              <button class="btn btn-ghost btn-sm" type="submit" formaction="/dashboard/customers/${escapeHtml(c.id)}/toggle-opt-out">${c.opt_out ? 'Opt back in' : 'Opt out'}</button>
+              <button class="btn btn-ghost btn-sm" type="submit" formaction="/dashboard/customers/${escapeHtml(c.id)}/delete" data-confirm="Delete this customer? This cannot be undone." data-confirm-label="Delete" data-confirm-danger="1">Delete</button>
+            </td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="10"><div class="empty">No customers yet. Add one below, or import an Excel/CSV list from your billing system.</div></td></tr>`;
+
+  const baseParams = new URLSearchParams();
+  if (filters.q) baseParams.set('q', filters.q);
+  if (filters.status) baseParams.set('status', filters.status);
+  const prevQuery = new URLSearchParams(baseParams);
+  prevQuery.set('page', String(Math.max(1, page - 1)));
+  const nextQuery = new URLSearchParams(baseParams);
+  nextQuery.set('page', String(page + 1));
+
+  const statCard = (label, value, hint) =>
+    `<div class="card" style="padding:16px"><div class="muted" style="font-size:12px">${label}</div><div style="font-size:26px;font-weight:800">${value}</div><div class="muted" style="font-size:12px">${hint}</div></div>`;
+
+  return layout({
+    title: 'Customers',
+    user,
+    active: 'customers',
+    body: `
+      ${flashFromQuery(query)}
+
+      <div class="split" style="margin-bottom:14px">
+        <div><h2 style="margin:0">Customers</h2><p class="card-sub" style="margin:4px 0 0">Your subscriber list — amounts and expiry dates come from your billing system via Excel import, manual edits, or your own sync.</p></div>
+        <div class="btn-row">
+          <a class="btn btn-ghost" href="/dashboard/customers/template.xlsx">Excel template</a>
+          <a class="btn" href="/dashboard/customers/export.xlsx${filters.q || filters.status ? `?${baseParams.toString()}` : ''}">Backup (.xlsx)</a>
+        </div>
+      </div>
+
+      <div class="grid grid-4" style="margin-bottom:16px">
+        ${statCard('Total customers', stats.total, 'on your list')}
+        ${statCard('Active', stats.active, `${stats.suspended} suspended · ${stats.expired} expired`)}
+        ${statCard('Expiring ≤ 7 days', stats.expiringSoon, 'send them a reminder')}
+        ${statCard('Opted out', stats.optedOut, 'never messaged')}
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <h2 style="margin-top:0">Add a customer</h2>
+        <form method="post" action="/dashboard/customers">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label>Phone *</label><input class="input" name="phone" required placeholder="0740 000 000" /></div>
+            <div class="field" style="margin:0"><label>Customer name</label><input class="input" name="customer_name" placeholder="Amina Wanjiku" /></div>
+            <div class="field" style="margin:0"><label>Account ref</label><input class="input" name="account_ref" placeholder="WP-1001" /></div>
+            <div class="field" style="margin:0"><label>Package</label><input class="input" name="package" placeholder="Home 10Mbps" /></div>
+            <div class="field" style="margin:0"><label>Amount (KES)</label><input class="input" name="amount" type="number" min="0" step="any" placeholder="2500" /></div>
+            <div class="field" style="margin:0"><label>Invoice ref</label><input class="input" name="invoice_ref" placeholder="INV-1001" /></div>
+            <div class="field" style="margin:0"><label>Expiry date</label><input class="input" name="expiry_date" type="date" /></div>
+            <div class="field" style="margin:0"><label>Status</label><select class="input" name="status"><option value="active">Active</option><option value="suspended">Suspended</option><option value="expired">Expired</option></select></div>
+          </div>
+          <button class="btn" type="submit" style="margin-top:12px">Add customer</button>
+        </form>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <h2 style="margin-top:0">Import from Excel / CSV</h2>
+        <p class="card-sub">Upload a billing export (.xlsx or .csv). Recognised columns: <span class="mono">phone, customer_name, account_ref, package, amount, invoice_ref, expiry_date, status</span>. Existing phone numbers are updated, new ones added; invalid rows are skipped and reported.</p>
+        <form method="post" action="/dashboard/customers/import" enctype="multipart/form-data">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0;grid-column:span 2"><label>Excel or CSV file</label><input class="input" type="file" name="file" accept=".xlsx,.xls,.csv" required /></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end"><button class="btn" type="submit">Upload &amp; import</button></div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <form method="get" action="/dashboard/customers">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label>Search</label><input class="input" name="q" value="${escapeHtml(filters.q || '')}" placeholder="name, phone, account" /></div>
+            <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">${statusOptions}</select></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end;gap:8px"><button class="btn" type="submit">Filter</button><a class="btn btn-ghost" href="/dashboard/customers">Reset</a></div>
+          </div>
+        </form>
+      </div>
+
+      <form method="post" action="/dashboard/customers/send" data-confirm="Send to all ticked customers? Each selected customer will be queued a message." data-confirm-label="Send messages">
+        <div class="card" style="margin-bottom:16px">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label>Send selected customers</label><select class="input" name="type">${bulkTypeOptions}</select></div>
+            <div class="field" style="margin:0"><label>Custom text (custom type)</label><input class="input" name="custom_text" placeholder="Hi {{name}}, your invoice {{invoice_ref}} is KES {{amount}}" /></div>
+            <div class="field" style="margin:0"><label>Reason (suspended type)</label><input class="input" name="reason" placeholder="Optional reason" /></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end"><button class="btn" type="submit">Queue messages</button></div>
+          </div>
+          <p class="muted" style="font-size:12px;margin:10px 0 0">Tick customers below first. Invoices and reminders use each customer's own amount, invoice ref, package and expiry. Opted-out customers are skipped. Messages are queued and sent with pacing.</p>
+        </div>
+
+        <div class="card">
+          <div class="split"><div><h2>Customer list</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown</p></div><span class="pill">${stats.total} total</span></div>
+          <div class="table-wrap" style="margin-top:12px"><table>
+            <thead><tr><th></th><th>Customer</th><th>Phone</th><th>Account</th><th>Package</th><th class="right">Amount</th><th>Invoice</th><th>Expiry</th><th>Status</th><th></th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table></div>
+          <div class="split" style="margin-top:12px">
+            <div>${page > 1 ? `<a class="btn btn-ghost btn-sm" href="/dashboard/customers?${prevQuery.toString()}">Previous</a>` : ''}</div>
+            <div>${hasNext ? `<a class="btn btn-ghost btn-sm" href="/dashboard/customers?${nextQuery.toString()}">Next</a>` : ''}</div>
+          </div>
+        </div>
+      </form>
+    `,
+  });
+}
+
+export function bulkPage({ user, rows, filters, campaigns, stats, query, page, hasNext }) {
+  const statusOptions = ['', 'active', 'suspended', 'expired']
+    .map(
+      (s) =>
+        `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s ? s[0].toUpperCase() + s.slice(1) : 'All statuses'}</option>`,
+    )
+    .join('');
+  const bulkTypeOptions = ['invoice', 'expiry_reminder', 'suspended', 'welcome', 'custom']
+    .map((type) => `<option value="${type}">${escapeHtml(MESSAGE_TYPES[type].label)}</option>`)
+    .join('');
+
+  const rowsHtml = rows.length
+    ? rows
+        .map(
+          (c) => `<tr>
+            <td><input type="checkbox" name="customer_ids" value="${escapeHtml(c.id)}" /></td>
+            <td><strong>${escapeHtml(c.customer_name || '—')}</strong>${c.opt_out ? ' <span class="pill">opted out</span>' : ''}</td>
+            <td class="mono">${escapeHtml(displayPhone(c.phone))}</td>
+            <td class="mono">${escapeHtml(c.account_ref || '—')}</td>
+            <td>${escapeHtml(c.package || '—')}</td>
+            <td class="right">${c.amount == null ? '—' : `KES ${Number(c.amount).toLocaleString('en-KE')}`}</td>
+            <td class="nowrap">${escapeHtml(c.expiry_date || '—')}</td>
+            <td>${badge(c.status)}</td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="8"><div class="empty">No customers match. <a href="/dashboard/customers">Add or import customers first</a>.</div></td></tr>`;
+
+  const campaignsHtml = campaigns.length
+    ? campaigns
+        .map(
+          (camp) => `<tr>
+            <td class="mono">${escapeHtml(camp.campaign_id)}</td>
+            <td>${escapeHtml(MESSAGE_TYPES[camp.type]?.label || camp.type)}</td>
+            <td class="nowrap">${escapeHtml(fmtDate(camp.first_at, user.tenant.timezone))}</td>
+            <td class="right">${escapeHtml(String(camp.total))}</td>
+            <td class="right">${escapeHtml(String(camp.delivered || 0))}</td>
+            <td class="right">${escapeHtml(String(camp.pending || 0))}</td>
+            <td class="right">${escapeHtml(String(camp.failed || 0))}</td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="/dashboard/messages?q=${encodeURIComponent(camp.campaign_id)}">View report</a></td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="8"><div class="empty">No bulk campaigns yet — your first send will appear here.</div></td></tr>`;
+
+  const baseParams = new URLSearchParams();
+  if (filters.q) baseParams.set('q', filters.q);
+  if (filters.status) baseParams.set('status', filters.status);
+  if (filters.expiring) baseParams.set('expiring', '1');
+  const prevQuery = new URLSearchParams(baseParams);
+  prevQuery.set('page', String(Math.max(1, page - 1)));
+  const nextQuery = new URLSearchParams(baseParams);
+  nextQuery.set('page', String(page + 1));
+
+  return layout({
+    title: 'Bulk Messaging',
+    user,
+    active: 'bulk',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="split" style="margin-bottom:14px">
+        <div>
+          <h2 style="margin:0">Bulk Messaging</h2>
+          <p class="card-sub" style="margin:4px 0 0">Send invoices, expiry reminders, suspension or welcome messages to many customers at once — each person gets their own document, amount and Pay Now link.</p>
+        </div>
+        <div class="btn-row">
+          <a class="btn btn-ghost" href="/dashboard/customers">Manage customers</a>
+          <a class="btn" href="/dashboard/customers#">Import Excel list</a>
+        </div>
+      </div>
+
+      <div class="grid grid-4" style="margin-bottom:16px">
+        <div class="card" style="padding:16px"><strong>Step 1 — Pick people</strong><p class="muted" style="font-size:13px;margin:6px 0 0">Filter the list below, then tick the customers to include. Quick picks: <a href="/dashboard/bulk?status=active&expiring=1">expiring ≤ 7 days</a> · <a href="/dashboard/bulk?status=suspended">suspended</a> · <a href="/dashboard/bulk?status=active">all active</a>.</p></div>
+        <div class="card" style="padding:16px"><strong>Step 2 — Choose message</strong><p class="muted" style="font-size:13px;margin:6px 0 0">Invoices and reminders automatically use each customer’s own amount, invoice ref, package and expiry date from your list.</p></div>
+        <div class="card" style="padding:16px"><strong>Step 3 — Send</strong><p class="muted" style="font-size:13px;margin:6px 0 0">Messages queue and send one-by-one with pacing. Opted-out customers are always skipped. Track everything in Delivery Reports.</p></div>
+        <div class="card" style="padding:16px"><strong>Your list</strong><p class="muted" style="font-size:13px;margin:6px 0 0">${stats.total} customers · ${stats.active} active · ${stats.expiringSoon} expiring soon · ${stats.optedOut} opted out</p></div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <form method="get" action="/dashboard/bulk">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label>Search</label><input class="input" name="q" value="${escapeHtml(filters.q || '')}" placeholder="name, phone, account" /></div>
+            <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">${statusOptions}</select></div>
+            <div class="field" style="margin:0;display:flex;gap:8px;align-items:center;padding-top:22px"><input type="checkbox" id="expiring" name="expiring" value="1" ${filters.expiring ? 'checked' : ''} /><label for="expiring" style="margin:0">Expiring within 7 days</label></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end;gap:8px"><button class="btn" type="submit">Filter</button><a class="btn btn-ghost" href="/dashboard/bulk">Reset</a></div>
+          </div>
+        </form>
+      </div>
+
+      <form method="post" action="/dashboard/customers/send" data-confirm="Send to all ticked customers? Each selected customer will be queued a message." data-confirm-label="Send messages">
+        <div class="card" style="margin-bottom:16px">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label>Message type</label><select class="input" name="type">${bulkTypeOptions}</select></div>
+            <div class="field" style="margin:0"><label>Custom text (custom type)</label><input class="input" name="custom_text" placeholder="Hi {{name}}, your invoice {{invoice_ref}} is KES {{amount}}" /></div>
+            <div class="field" style="margin:0"><label>Reason (suspended type)</label><input class="input" name="reason" placeholder="Optional reason" /></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end"><button class="btn" type="submit">Send to ticked customers</button></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div class="split"><div><h2>Select recipients</h2><p class="card-sub" style="margin:0">Page ${page} · tick at least one customer, then send above</p></div><span class="pill">${stats.total} on your list</span></div>
+          <div class="table-wrap" style="margin-top:12px"><table>
+            <thead><tr><th></th><th>Customer</th><th>Phone</th><th>Account</th><th>Package</th><th class="right">Amount</th><th>Expiry</th><th>Status</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table></div>
+          <div class="split" style="margin-top:12px">
+            <div>${page > 1 ? `<a class="btn btn-ghost btn-sm" href="/dashboard/bulk?${prevQuery.toString()}">Previous</a>` : ''}</div>
+            <div>${hasNext ? `<a class="btn btn-ghost btn-sm" href="/dashboard/bulk?${nextQuery.toString()}">Next</a>` : ''}</div>
+          </div>
+        </div>
+      </form>
+
+      <div class="card">
+        <div class="split"><div><h2>Campaign history</h2><p class="card-sub" style="margin:0">Recent bulk sends and their delivery counts</p></div><a class="btn btn-ghost btn-sm" href="/dashboard/messages">Open Delivery Reports</a></div>
+        <div class="table-wrap" style="margin-top:12px"><table>
+          <thead><tr><th>Campaign</th><th>Type</th><th>Started</th><th class="right">Total</th><th class="right">Delivered</th><th class="right">Pending</th><th class="right">Failed</th><th></th></tr></thead>
+          <tbody>${campaignsHtml}</tbody>
+        </table></div>
+      </div>
+    `,
+  });
+}
+
+export function ticketsPage({ user, rows, staff, filters, stats, query, page, hasNext }) {
+  const statusOptions = ['', 'new', 'open', 'in_progress', 'resolved', 'closed']
+    .map((s) => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s ? s.replace('_', ' ') : 'All statuses'}</option>`)
+    .join('');
+  const priorityOptions = ['', 'low', 'normal', 'high', 'urgent']
+    .map((p) => `<option value="${p}" ${filters.priority === p ? 'selected' : ''}>${p ? p : 'All priorities'}</option>`)
+    .join('');
+  const assigneeOptions = ['', '__unassigned', ...staff.map((s) => s.id)]
+    .map((id) => `<option value="${id}" ${filters.assignee === id ? 'selected' : ''}>${id === '' ? 'All assignees' : id === '__unassigned' ? 'Unassigned only' : escapeHtml(staff.find((s) => s.id === id)?.email || id)}</option>`)
+    .join('');
+  const staffOptionsFor = (current) =>
+    `<option value="">Unassigned</option>` +
+    staff.map((s) => `<option value="${escapeHtml(s.id)}" ${current === s.id ? 'selected' : ''}>${escapeHtml(s.email)} (${escapeHtml(s.role || 'staff')})</option>`).join('');
+
+  const rowsHtml = rows.length
+    ? rows
+        .map(
+          (ticket) => `<tr>
+            <td class="nowrap">${escapeHtml(fmtDate(ticket.created_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">TKT-${escapeHtml(String(ticket.id).slice(0, 8).toUpperCase())}</span></td>
+            <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span>${ticket.customer_email ? `<br /><span class="muted" style="font-size:12px">${escapeHtml(ticket.customer_email)}</span>` : ''}</td>
+            <td>
+              <strong>${escapeHtml(ticket.subject)}</strong> <span class="pill">${escapeHtml(ticket.category || 'general')}</span>
+              <details style="margin-top:6px">
+                <summary class="muted" style="cursor:pointer;font-size:12px">Open ticket</summary>
+                <div style="margin-top:10px;min-width:300px">
+                  <div class="code" style="white-space:pre-wrap">${escapeHtml(ticket.message)}</div>
+                  <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/update" style="margin-top:12px">
+                    <div class="grid grid-2">
+                      <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">
+                        ${['new', 'open', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${ticket.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
+                      </select></div>
+                      <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">
+                        ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}" ${ticket.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
+                      </select></div>
+                      <div class="field" style="margin:0"><label>Assign to</label><select class="input" name="assigned_user_id">${staffOptionsFor(ticket.assigned_user_id)}</select></div>
+                    </div>
+                    <button class="btn btn-sm" type="submit" style="margin-top:10px">Save ticket</button>
+                  </form>
+                  <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/reply" style="margin-top:14px">
+                    <div class="field" style="margin:0"><label>Reply on WhatsApp</label><textarea class="input" name="reply" rows="3" required placeholder="Type your reply — it is sent to the customer on WhatsApp"></textarea></div>
+                    <button class="btn btn-ghost btn-sm" type="submit" style="margin-top:8px">Send WhatsApp reply</button>
+                  </form>
+                  <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/delete" style="margin-top:10px" data-confirm="Delete this ticket?" data-confirm-label="Delete" data-confirm-danger="1">
+                    <button class="btn btn-ghost btn-sm" type="submit">Delete ticket</button>
+                  </form>
+                </div>
+              </details>
+            </td>
+            <td>${badge(ticket.priority === 'urgent' || ticket.priority === 'high' ? 'failed' : ticket.priority === 'low' ? 'muted' : 'sent', ticket.priority)}</td>
+            <td>${badge(ticket.status === 'resolved' || ticket.status === 'closed' ? 'online' : ticket.status === 'new' ? 'sent' : 'muted', ticket.status.replace('_', ' '))}</td>
+            <td>${escapeHtml(ticket.assignee_email || 'Unassigned')}</td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="6"><div class="empty">No tickets match. Share your support page link from Settings and customers can raise tickets there.</div></td></tr>`;
+
+  const baseParams = new URLSearchParams();
+  if (filters.status) baseParams.set('status', filters.status);
+  if (filters.priority) baseParams.set('priority', filters.priority);
+  if (filters.assignee) baseParams.set('assignee', filters.assignee);
+  const prevQuery = new URLSearchParams(baseParams);
+  prevQuery.set('page', String(Math.max(1, page - 1)));
+  const nextQuery = new URLSearchParams(baseParams);
+  nextQuery.set('page', String(page + 1));
+  const statCard = (label, value, hint) =>
+    `<div class="card" style="padding:16px"><div class="muted" style="font-size:12px">${label}</div><div style="font-size:26px;font-weight:800">${value}</div><div class="muted" style="font-size:12px">${hint}</div></div>`;
+
+  return layout({
+    title: 'Support Tickets',
+    user,
+    active: 'tickets',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="split" style="margin-bottom:14px">
+        <div>
+          <h2 style="margin:0">Support Tickets</h2>
+          <p class="card-sub" style="margin:4px 0 0">Tickets raised by your customers on your public support page. Assign each one to a team member and reply straight back on WhatsApp.</p>
+        </div>
+        <span class="pill">${staff.length} team member${staff.length === 1 ? '' : 's'}</span>
+      </div>
+
+      <div class="grid grid-4" style="margin-bottom:16px">
+        ${statCard('New tickets', stats.newCount, 'waiting to be picked up')}
+        ${statCard('In progress', stats.openCount, 'open or in progress')}
+        ${statCard('Unassigned', stats.unassigned, 'need an owner')}
+        ${statCard('Resolved / closed', stats.resolvedCount, 'all time')}
+      </div>
+
+      <div class="card" style="margin-bottom:16px">
+        <form method="get" action="/dashboard/tickets">
+          <div class="grid grid-4">
+            <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">${statusOptions}</select></div>
+            <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">${priorityOptions}</select></div>
+            <div class="field" style="margin:0"><label>Assignee</label><select class="input" name="assignee">${assigneeOptions}</select></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end;gap:8px"><button class="btn" type="submit">Filter</button><a class="btn btn-ghost" href="/dashboard/tickets">Reset</a></div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="split"><div><h2>Tickets</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown</p></div><span class="pill">${stats.total} total</span></div>
+        <div class="table-wrap" style="margin-top:12px"><table>
+          <thead><tr><th>Received</th><th>Customer</th><th>Ticket</th><th>Priority</th><th>Status</th><th>Assigned to</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table></div>
+        <div class="split" style="margin-top:12px">
+          <div>${page > 1 ? `<a class="btn btn-ghost btn-sm" href="/dashboard/tickets?${prevQuery.toString()}">Previous</a>` : ''}</div>
+          <div>${hasNext ? `<a class="btn btn-ghost btn-sm" href="/dashboard/tickets?${nextQuery.toString()}">Next</a>` : ''}</div>
+        </div>
+      </div>
+    `,
+  });
+}
