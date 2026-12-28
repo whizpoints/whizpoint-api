@@ -1,7 +1,3 @@
-# Whizpoint WhatsApp Messaging API
-
-### Complete ISP integration guide — live URLs, copy-ready code, webhooks, keys & screenshots
-
 [![Live](https://img.shields.io/badge/live-wam.whizpoint.app-16a34a?style=for-the-badge&logo=cloudflare&logoColor=white)](https://wam.whizpoint.app)
 [![Docs](https://img.shields.io/badge/docs-%2Fdocs-2563eb?style=for-the-badge&logo=gitbook&logoColor=white)](https://wam.whizpoint.app/docs)
 [![API](https://img.shields.io/badge/REST-JSON%20%2B%20HMAC-7c3aed?style=for-the-badge)](https://wam.whizpoint.app/api/v1/messages)
@@ -11,26 +7,6 @@
 **One authenticated call. The right message, buttons, M-Pesa flow and signed webhooks — handled for you.**
 
 [Live Portal](https://wam.whizpoint.app) · [Copyable Docs](https://wam.whizpoint.app/docs) · [API Keys](https://wam.whizpoint.app/dashboard/api-keys) · [Support](https://wam.whizpoint.app/support/whizpoint-solutions-npzn00) · [Health](https://wam.whizpoint.app/health)
-
----
-
-## On this page
-
-| # | Section | What you'll find |
-| :-- | :--- | :--- |
-| 01 | [TL;DR & live URLs](#01-tldr--live-urls) | The exact endpoints and links to hand to a developer |
-| 02 | [Visual tour](#02-visual-tour) | Real screenshots of the live portal and `/docs` |
-| 03 | [How it works](#03-how-it-works) | Architecture, message flow and payment sequence diagrams |
-| 04 | [API keys & authentication](#04-api-keys--authentication) | Creating, binding, verifying and rotating keys |
-| 05 | [Send a message](#05-send-a-message) | Full request schema, idempotency, response, 4 languages |
-| 06 | [Message types & data fields](#06-message-types--data-fields) | All 7 types + complete `data` dictionary + ready payloads |
-| 07 | [Buttons, templates & fallback](#07-buttons-templates--fallback) | WhatsApp button rules and custom templates |
-| 08 | [Pay Now & M-Pesa](#08-pay-now--m-pesa) | Your link vs Whizpoint's built-in STK push flow |
-| 09 | [Webhooks](#09-webhooks) | Events, headers, HMAC verification, retries |
-| 10 | [Endpoints, statuses & errors](#10-endpoints-statuses--errors) | Every route and HTTP code |
-| 11 | [Dashboard operator guide](#11-dashboard-operator-guide) | Linking numbers, claiming sessions, inspecting logs |
-| 12 | [Go-live checklist & team handoff](#12-go-live-checklist--team-handoff) | Launch steps + copyable brief for an ISP dev team |
-| 13 | [Troubleshooting & FAQ](#13-troubleshooting--faq) | Common integration issues and fixes |
 
 ---
 
