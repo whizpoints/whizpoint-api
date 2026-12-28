@@ -106,7 +106,8 @@ curl -X POST http://localhost:3000/api/v1/messages \
   }'
 ```
 
-Full integration snippets (cURL, PHP, Node) are in **Dashboard → Integration Docs** and at `/docs`.
+Full copy-ready integration docs (cURL, PHP, Node, Python, webhooks, API keys) are at
+`/docs` (`https://wam.whizpoint.app/docs`) and in [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
 ---
 
@@ -116,7 +117,7 @@ The Node process stays on port `3000`. Terminate TLS at the tunnel/reverse proxy
 
 ```env
 NODE_ENV=production
-PUBLIC_URL=https://api.whizpoint.app
+PUBLIC_URL=https://wam.whizpoint.app
 PORT=3000
 ENCRYPTION_KEY=<48-byte base64url secret>
 COOKIE_SECRET=<48-byte base64url secret>
@@ -132,12 +133,12 @@ tunnel: whizpoint-api
 credentials-file: C:\Users\you\.cloudflared\<id>.json
 
 ingress:
-  - hostname: api.whizpoint.app
+  - hostname: wam.whizpoint.app
     service: http://localhost:3000
   - service: http_status:404
 ```
 
-Set `PUBLIC_URL=https://api.whizpoint.app` **before** linking a number, so the security message's dashboard
+Set `PUBLIC_URL=https://wam.whizpoint.app` **before** linking a number, so the security message's dashboard
 button uses the public HTTPS URL.
 
 Generate secrets:

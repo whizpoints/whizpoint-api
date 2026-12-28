@@ -30,11 +30,26 @@ function secretFromEnv(envName, devName) {
 
 const port = Number(process.env.PORT || 3000);
 
+// api.whizpoint.app was the earlier tunnel origin and is no longer serving this
+// app; links generated with it (Pay Now, support, M-Pesa callbacks) would 502.
+// Fall back to the live origin so a stale PUBLIC_URL env var cannot break them.
+const RETIRED_PUBLIC_ORIGINS = new Set(['https://api.whizpoint.app']);
+const LIVE_PUBLIC_ORIGIN = 'https://wam.whizpoint.app';
+
+function resolvePublicUrl() {
+  const configured = (process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+  if (RETIRED_PUBLIC_ORIGINS.has(configured)) {
+    console.warn(`[config] ${configured} is retired - using ${LIVE_PUBLIC_ORIGIN} for public links`);
+    return LIVE_PUBLIC_ORIGIN;
+  }
+  return configured;
+}
+
 export const config = {
   env: process.env.NODE_ENV || 'development',
   isProd,
   port,
-  publicUrl: (process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, ''),
+  publicUrl: resolvePublicUrl(),
   databaseUrl: process.env.TURSO_DATABASE_URL || 'file:./data/whizpoint.db',
   databaseToken: process.env.TURSO_AUTH_TOKEN || '',
   encryptionKey: secretFromEnv('ENCRYPTION_KEY', 'encryption-key'),
