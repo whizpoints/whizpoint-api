@@ -2,6 +2,7 @@ import { one, run, nowIso } from '../db.js';
 import { newId } from '../db.js';
 import { renderMessage } from './render.js';
 import { validateMessageInput } from './types.js';
+import { adaptPanelMessage } from './panelAdapter.js';
 
 function cleanReference(value) {
   if (value == null) return '';
@@ -56,14 +57,20 @@ export async function createOutboundMessage({ tenant, apiKey, to, type, referenc
   ]);
   if (existing) return { message: existing, duplicate: true };
 
-  const errors = validateMessageInput(type, data);
+  const adapted = adaptPanelMessage({ type, data, to, reference: cleanRef });
+  const finalType = adapted.type;
+  const finalData = adapted.data;
+
+  const errors = validateMessageInput(finalType, finalData);
   if (errors.length) return { error: errors.join('; '), details: errors };
 
-  const template = await one(`SELECT body FROM templates WHERE tenant_id = ? AND type = ?`, [tenant.id, type]);
+  const template = adapted.rawText
+    ? { body: '{{text}}' }
+    : await one(`SELECT body FROM templates WHERE tenant_id = ? AND type = ?`, [tenant.id, finalType]);
   const messageId = newId();
   const rendered = renderMessage({
-    type,
-    data,
+    type: finalType,
+    data: finalData,
     tenant,
     messageId,
     templateBody: template?.body || null,
@@ -78,10 +85,13 @@ export async function createOutboundMessage({ tenant, apiKey, to, type, referenc
         messageId,
         tenant.id,
         apiKey.id,
-        type,
+        finalType,
         to,
         cleanRef,
-        JSON.stringify({ data }),
+        JSON.stringify({
+          data: finalData,
+          ...(adapted.adapter ? { raw_text: true, adapter: adapted.adapter } : {}),
+        }),
         JSON.stringify(rendered),
         customerId || null,
         campaignId || null,
@@ -111,10 +121,12 @@ export async function resendMessage(original, actor) {
   } catch {
     payload = {};
   }
-  const template = await one(`SELECT body FROM templates WHERE tenant_id = ? AND type = ?`, [
-    original.tenant_id,
-    original.type,
-  ]);
+  const template = payload.raw_text
+    ? { body: '{{text}}' }
+    : await one(`SELECT body FROM templates WHERE tenant_id = ? AND type = ?`, [
+        original.tenant_id,
+        original.type,
+      ]);
   const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [original.tenant_id]);
   const rendered = renderMessage({
     type: original.type,

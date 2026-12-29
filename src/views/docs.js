@@ -403,7 +403,8 @@ WhatsApp session (claimed number) ──► customer receives interactive messag
       'payments',
       '5. Pay Now & M-Pesa behaviour',
       'Invoice, expiry_reminder and suspended messages are payment-enabled. Whizpoint adds a Pay Now button and a "Copy PAY text" button automatically.',
-      `<div class="table-wrap"><table>
+      `<div class="alert alert-info" style="margin-top:0"><strong>ISP panels that only send <span class="mono">type: "custom"</span> + <span class="mono">data.text</span>:</strong> you do not need to change your message type or headers. When the rendered text contains a positive amount (for example <span class="mono">amount 1000</span>, <span class="mono">Pay KES 2,500</span>) and billing wording (expiry, renewal, suspension, invoice), Whizpoint automatically upgrades it to a payment-enabled message, keeps your wording verbatim, derives <span class="mono">amount</span>, <span class="mono">account_ref</span> (from <span class="mono">Ac …</span>), <span class="mono">customer_name</span>, <span class="mono">expiry_date</span> and a stable <span class="mono">invoice_ref</span>, and adds Pay Now, STK push, receipts and inbox events. If no amount is present, the message stays plain custom text. You may also pass <span class="mono">data.price</span>, <span class="mono">data.payment</span> and <span class="mono">data.invoice_ref</span> alongside <span class="mono">data.text</span> for exact values. STK push uses <span class="mono">account_ref</span> (your per-customer Paybill account) first when available.</div>
+      <div class="table-wrap"><table>
         <thead><tr><th>Case</th><th>What the subscriber sees</th></tr></thead>
         <tbody>
           <tr><td><span class="mono">data.pay_link</span> supplied</td><td>Pay Now opens your HTTPS payment URL. Support / View Channel and "Copy PAY text" buttons are also included.</td></tr>

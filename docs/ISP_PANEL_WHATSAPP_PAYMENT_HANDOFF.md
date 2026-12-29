@@ -1,11 +1,87 @@
-# WhatsApp Billing Notifications — Required Changes for Automatic M-Pesa Pay Now
+# WhatsApp Billing Notifications — Automatic M-Pesa Pay Now for TWOEM / Wispman
 
 **To:** ISP Panel / Billing System Development Team
-**Subject:** Add structured billing fields so WhatsApp expiry notices can include a working **Pay Now** button and automatic M-Pesa STK push
+**Subject:** Enable **Pay Now**, STK push, invoices and payment events without per-supplier headers or callback URLs
 
 ---
 
-## 1. Why this change is needed
+## 0. Recommended path: zero panel-code changes (custom-message adapter)
+
+Your WhatsApp Management screen renders templates for thousands of suppliers and sends every notice as `type: "custom"` with a single `data.text` string. **You do not need to change your message type, add per-supplier headers, or build a callback URL.**
+
+Whizpoint now inspects the rendered `data.text` of `custom` messages. When it contains a **positive amount** plus billing wording (expiry, renewal, suspension, invoice), Whizpoint automatically:
+
+- Upgrades the message to `suspended`, `expiry_reminder` or `invoice` internally;
+- Derives structured `amount`, `account_ref` (from `Ac <number>` / `Account <number>`), `customer_name`, `expiry_date` and a **stable `invoice_ref`** (same customer + Paybill account + amount + billing cycle);
+- **Keeps your wording verbatim** (including Paybill `4110925`, `Ac <payment>`, support `0708 069405`) and adds the **Pay Now**, **Support** and **Copy PAY text** buttons;
+- Uses `account_ref` — your per-customer `{payment}` Paybill account, e.g. `17474146` — as the M-Pesa STK `AccountNumber` for reconciliation;
+- Sends the automatic payment receipt and records `pay_now_clicked`, `cancel_clicked`, `delivered`, `payment_succeeded` and `payment_failed` in your API key's permanent event inbox (`GET /api/v1/events?unread=1`).
+
+If no confident amount is found, the message stays plain `custom` text — Whizpoint never guesses an amount or fires a bogus STK push.
+
+### Real example (your disconnection notice)
+
+Panel configuration:
+
+```text
+Dear  {fullname}, your plan has been suspended. Pay now via Paybill 4110925  Ac {payment}   amount {price} to keep connected. For support please call 0708 069405.
+```
+
+Rendered message sent as `type: "custom"`:
+
+```text
+Dear  ANN NKUBITU, your plan has been suspended. Pay now via Paybill 4110925  Ac 17474146   amount 1000 to keep connected. For support please call 0708 069405.
+```
+
+What Whizpoint derives automatically (no extra fields required from your panel):
+
+| Derived field | Value |
+| :--- | :--- |
+| `type` | `suspended` (payment-enabled) |
+| `amount` | `1000` (KES 1,000) |
+| `account_ref` | `17474146` (used as STK account number) |
+| `paybill` | `4110925` |
+| `customer_name` | `ANN NKUBITU` |
+| `invoice_ref` | Stable derived reference, e.g. `WP-17474146-CF62` (or your `data.invoice_ref` if supplied) |
+| `body` | Your exact sentence, unchanged |
+
+### The only panel-side change required
+
+Add `{price}` to the **Whizpoint 5-Day Reminder** and **2-Day Reminder** templates. They currently omit `{price}`, so the rendered text has no amount and Pay Now cannot be offered. Example:
+
+```text
+Dear  {fullname}, your {namebp} will expire in 2 days on {expiration} . Pay via Paybill 4110925  Ac {payment}   amount {price} to keep connected. For support please call 0708 069405.
+```
+
+Use `{price}` (which your Balance Logic already computes from wallet/credit/debt) as the amount due — **not `{balance}`**, which is the wallet credit. Also tidy the 5-Day Follow-up template, which currently repeats `Pay {price}` and `amount {price}`.
+
+### Optional exact-value passthrough (same `custom` type, no headers)
+
+If your "Custom" provider allows extra `data.*` keys alongside `data.text`, send any of these from the variables you already have to avoid relying on text parsing:
+
+```json
+{
+  "to": "254712345678",
+  "type": "custom",
+  "reference": "UNIQUE-PER-SEND",
+  "data": {
+    "text": "Dear  ANN NKUBITU, your plan has been suspended. Pay now via Paybill 4110925  Ac 17474146   amount 1000 to keep connected. For support please call 0708 069405.",
+    "price": "1000",
+    "payment": "17474146",
+    "invoice_ref": "INV-2026-1234"
+  }
+}
+```
+
+Omit `data.pay_link` to use Whizpoint's built-in M-Pesa STK push.
+
+---
+
+## 1. Alternative path: structured billing fields (for panels that can vary `type`)
+
+The structured-field spec below remains supported for integrations that can send typed messages directly (`expiry_reminder`, `invoice`, `suspended`). **Do not switch TWOEM/Wispman to this path** if it would require per-supplier headers — use Section 0 instead.
+
+### Why structured fields matter when you do control the message type
 
 Your panel currently sends WhatsApp notices like this:
 
@@ -151,7 +227,7 @@ Please come with answers to these so we can finalise the integration in one pass
 1. **Pricing / amount:** Where does the renewal or invoice amount come from in your panel? Is it fixed per package, or does it vary per customer (arrears, promo, partial payments, taxes)? Can you send it as a plain numeric `data.amount` for every notice?
 2. **Invoice number:** What field in your system is the stable invoice number for a billing cycle? Confirm it stays the same across reminders for the same invoice.
 3. **Reference uniqueness:** Can your panel generate a fresh `reference` for every send (including retries and reminder #2, #3, …), while keeping `data.invoice_ref` equal to the same invoice number?
-4. **Paybill account `17474263`:** Is this per-customer, or shared across customers? Which number should be sent to M-Pesa as the **STK account number** for reconciliation — `17474263` (`account_ref`) or the invoice number (`invoice_ref`)? *(Note: Whizpoint currently uses `invoice_ref` first for the STK account number; tell us if you need `account_ref` / `17474263` sent instead and we will configure it.)*
+4. **Paybill account (`{payment}`, e.g. `17474146` / `17474263`):** Confirmed per-customer from your samples. Whizpoint now sends `account_ref` (`{payment}`) as the M-Pesa STK `AccountNumber` first, falling back to `invoice_ref` when no `account_ref` is available. Confirm this matches your reconciliation lookup and that Paybill `4110925` is fixed for all customers.
 5. **Fixed details:** Are Paybill `4110925` and support line `0708 069405` the same for every customer, or do they vary by package/branch/tenant?
 6. **Wording:** Do you want your **exact current sentence preserved verbatim** (we will template `{{text}}`), or should we append `KES {{amount_formatted}}` and the invoice reference to the body? Note your current text does **not** include the amount — you confirmed the message must show the amount.
 7. **Message coverage:** Should Pay Now / STK push be enabled for **expiry reminders only**, or also for **new invoices**, **suspension notices**, and **payment receipts**?

@@ -341,7 +341,9 @@ async function pushForIntent(intent, payerPhone, opts = {}) {
       settings,
       phone: payerPhone,
       amount: intent.amount,
-      accountRef: intent.invoice_ref || intent.account_ref || 'PAYMENT',
+      // ISP panels use a per-customer Paybill account (e.g. TWOEM `{payment}`)
+      // for reconciliation, so it wins over the internal invoice reference.
+      accountRef: intent.account_ref || intent.invoice_ref || 'PAYMENT',
       description: 'Payment',
       callbackUrl: callbackUrl(settings),
     });
