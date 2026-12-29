@@ -151,7 +151,7 @@ function classify(text) {
  * Returns `{ type, data, rawText, adapter }`. `rawText: true` tells the message
  * service to render `{{text}}` verbatim so the panel's exact wording is kept.
  */
-export function adaptPanelMessage({ type, data, to, reference }) {
+export function adaptPanelMessage({ type, data, to, reference, allowedTypes = null }) {
   const originalData = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
   if (type !== 'custom') return { type, data: originalData, rawText: false, adapter: null };
 
@@ -165,6 +165,9 @@ export function adaptPanelMessage({ type, data, to, reference }) {
 
   const upgradedType = classify(text);
   if (!upgradedType) return { type, data: originalData, rawText: false, adapter: null };
+  if (allowedTypes && !allowedTypes.includes(upgradedType)) {
+    return { type, data: originalData, rawText: false, adapter: null };
+  }
 
   const accountRef = extractAccountRef(text, originalData);
   const paybill = clean(originalData.paybill) || PAYBILL_RE.exec(text)?.[1] || null;

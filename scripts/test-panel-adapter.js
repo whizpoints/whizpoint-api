@@ -63,12 +63,18 @@ runCase('2-Day Reminder with {price}', reminder, {}, {
   },
 });
 
-runCase(
-  '2-Day Reminder without amount (current template)',
-  'Dear LUCYANNE KAHIGA your Monthly subscription will expire in 2 days on 2026-12-31 14:56:47 . Pay via Paybill 4110925 Ac 17474263 to keep connected. For support please call 0708 069405.',
-  {},
-  { type: 'custom' },
-);
+const contactOnlyReminder =
+  'Dear LUCYANNE KAHIGA your Monthly subscription will expire in 2 days on 2026-12-31 14:56:47 . Pay via Paybill 4110925 Ac 17474263 to keep connected. For support please call 0708 069405.';
+runCase('2-Day / 5-Day Reminder (contact only, no {price})', contactOnlyReminder, {}, { type: 'custom' });
+const contactRendered = renderMessage({
+  type: 'custom',
+  data: { text: contactOnlyReminder },
+  tenant,
+  messageId: 'msg_contact_1',
+});
+assert.ok(contactRendered.buttons.some((b) => b.text === 'Support'), 'contact-only reminder has Support button');
+assert.equal(contactRendered.buttons.some((b) => b.text === 'Pay Now'), false, 'contact-only reminder has no Pay Now');
+console.log('ok  Contact-only reminder has Support button and no Pay Now');
 
 runCase(
   'Disconnect without amount must not treat Paybill/Ac as KES',
@@ -97,6 +103,16 @@ runCase(
   {},
   { type: 'custom' },
 );
+
+const restricted = adaptPanelMessage({
+  type: 'custom',
+  data: { text: disconnect },
+  to: '254712345678',
+  reference: 'wisp-1',
+  allowedTypes: ['custom'],
+});
+assert.equal(restricted.type, 'custom', 'API key restricted to custom cannot be auto-upgraded');
+console.log('ok  allowedTypes opt-out keeps custom messages contact-only');
 
 // Stability across repeated sends for the same customer/cycle.
 const repeat = adaptPanelMessage({ type: 'custom', data: { text: disconnect }, to: '254712345678', reference: 'wisp-msg-2' });

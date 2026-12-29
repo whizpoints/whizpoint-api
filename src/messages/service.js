@@ -1,7 +1,7 @@
 import { one, run, nowIso } from '../db.js';
 import { newId } from '../db.js';
 import { renderMessage } from './render.js';
-import { validateMessageInput } from './types.js';
+import { validateMessageInput, allowedTypesFor } from './types.js';
 import { adaptPanelMessage } from './panelAdapter.js';
 
 function cleanReference(value) {
@@ -57,7 +57,10 @@ export async function createOutboundMessage({ tenant, apiKey, to, type, referenc
   ]);
   if (existing) return { message: existing, duplicate: true };
 
-  const adapted = adaptPanelMessage({ type, data, to, reference: cleanRef });
+  // Respect the API key's allowed types: a key restricted to `custom` (or to
+  // non-payment types) never gets silently upgraded to a payable message.
+  const allowedTypes = apiKey ? allowedTypesFor(apiKey) : null;
+  const adapted = adaptPanelMessage({ type, data, to, reference: cleanRef, allowedTypes });
   const finalType = adapted.type;
   const finalData = adapted.data;
 
