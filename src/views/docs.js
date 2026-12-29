@@ -416,14 +416,28 @@ WhatsApp session (claimed number) ──► customer receives interactive messag
 
     ${section(
       'webhooks',
-      '6. Webhooks (clicks & delivery)',
-      'Add your HTTPS webhook URL when creating or updating the API key. Whizpoint POSTs a signed JSON event for each action.',
-      `<div class="table-wrap"><table>
+      '6. Events, Inbox & Webhooks (clicks & delivery)',
+      'Every Pay Now click, CANCEL and delivery is automatically recorded against the API key that sent the message — whether or not a webhook URL is configured. You never NEED a callback URL to receive callbacks.',
+      `<div class="alert alert-info" style="margin-top:0">
+        <strong>No webhook URL? Use your key's automatic Event Inbox (zero setup).</strong><br/>
+        Poll <span class="mono">GET ${origin}/api/v1/events?unread=1</span> with your <span class="mono">X-API-Key</span> header. When you have processed the returned events, acknowledge them with <span class="mono">POST ${origin}/api/v1/events/ack</span>. Each API key has its own permanent inbox URL — <span class="mono">GET /api/v1/me</span> returns it under <span class="mono">events_inbox</span>.
+      </div>
+      ${snippet(`# 1. Poll unread events for this API key (no webhook/callback URL required)
+curl -H "X-API-Key: YOUR_API_KEY" "${origin}/api/v1/events?unread=1"
+
+# 2. Acknowledge events after your system has processed them
+curl -X POST -H "X-API-Key: YOUR_API_KEY" -H "Content-Type: application/json" \\
+  -d '{"ids":["wh_..."]}' "${origin}/api/v1/events/ack"`, 'Copy inbox commands')}
+      <div class="section-title" style="margin-top:16px">Optional: Push webhooks (advanced)</div>
+      <p class="muted" style="margin:0 0 10px">If you prefer push delivery instead of polling, add an HTTPS webhook URL when creating or updating the API key. Whizpoint POSTs a signed JSON event to that URL for each action (polling still works alongside push).</p>
+      <div class="table-wrap"><table>
         <thead><tr><th>Event</th><th>When it fires</th></tr></thead>
         <tbody>
           <tr><td class="mono">pay_now_clicked</td><td>Subscriber tapped Pay Now OR replied <span class="mono">PAY &lt;invoice_ref&gt;</span> in WhatsApp. Use your <span class="mono">reference</span> to look up the invoice and start collection.</td></tr>
           <tr><td class="mono">cancel_clicked</td><td>Subscriber tapped Cancel or replied <span class="mono">CANCEL</span>.</td></tr>
           <tr><td class="mono">delivered</td><td>WhatsApp confirmed delivery of the message (fires once).</td></tr>
+          <tr><td class="mono">payment_succeeded</td><td>Optional M-Pesa STK payment linked to a message completed (includes <span class="mono">mpesa_receipt</span> and <span class="mono">amount</span> in <span class="mono">data</span>).</td></tr>
+          <tr><td class="mono">payment_failed</td><td>Subscriber's M-Pesa STK payment failed after retries (reason in <span class="mono">data.result_desc</span>).</td></tr>
         </tbody>
       </table></div>
       <div class="section-title" style="margin-top:16px">Request headers</div>
@@ -447,6 +461,8 @@ WhatsApp session (claimed number) ──► customer receives interactive messag
           <tr><td class="mono">GET /api/v1/messages/:id</td><td>Message status, rendered content, attempts, error, timestamps.</td></tr>
           <tr><td class="mono">GET /api/v1/me</td><td>Account, API key details, allowed types, rate limit, session state, webhook configured flag.</td></tr>
           <tr><td class="mono">GET /api/v1/message-types</td><td>Message types allowed for this key with their required/recommended fields.</td></tr>
+          <tr><td class="mono">GET /api/v1/events</td><td>Read recorded events for this API key (pay_now_clicked, cancel_clicked, delivered, payment_*). Supports <span class="mono">unread=1</span>, <span class="mono">event=...</span>, <span class="mono">since=...</span>, <span class="mono">limit=...</span>. No webhook URL needed.</td></tr>
+          <tr><td class="mono">POST /api/v1/events/ack</td><td>Mark polled inbox events as read. Body: <span class="mono">{"ids":["..."]}</span> or <span class="mono">{"before":"&lt;event id or ISO time&gt;"}</span>.</td></tr>
           <tr><td class="mono">GET /health</td><td>Liveness probe: <span class="mono">{"status":"ok","app":"Whizpoint",...}</span>.</td></tr>
         </tbody>
       </table></div>

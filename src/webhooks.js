@@ -6,6 +6,9 @@ export async function enqueueWebhook({ tenantId, apiKeyId, messageId, event, pay
   const id = `wh_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const key = await one(`SELECT webhook_url, status FROM api_keys WHERE id = ?`, [apiKeyId]);
   const url = key?.webhook_url || null;
+  // Every event is recorded even without a webhook URL: the tenant can always
+  // read it back from the key's polling inbox (GET /api/v1/events). Without a
+  // URL there is nothing to push, so the push status is "skipped".
   const status = !url ? 'skipped' : 'pending';
   await run(
     `INSERT INTO webhook_deliveries (id, tenant_id, api_key_id, message_id, event, url, payload, status, attempts, next_attempt_at, created_at, updated_at)

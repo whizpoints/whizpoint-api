@@ -1,12 +1,44 @@
 import { Router } from 'express';
 import { config } from '../config.js';
-import { one, run, nowIso } from '../db.js';
+import { one, run, all, nowIso } from '../db.js';
 import { sha256Hex } from '../crypto.js';
 import { normalizePhone } from '../phone.js';
 import { rateLimit } from '../ratelimit.js';
 import { createOutboundMessage, publicMessage } from '../messages/service.js';
 import { allowedTypesFor, MESSAGE_TYPES, MESSAGE_TYPE_KEYS } from '../messages/types.js';
 import { manager } from '../wa/manager.js';
+
+/* --------------------------------------------------------------------------
+ * Event inbox (zero-config alternative to push webhooks).
+ *
+ * Every pay_now_clicked / cancel_clicked / delivered / payment_* event is
+ * recorded against the API key that sent the message, whether or not a push
+ * webhook URL is configured. Businesses that do not know what a callback URL
+ * is can simply poll GET /api/v1/events with the same X-API-Key they use to
+ * send messages, then ack what they processed with POST /api/v1/events/ack.
+ * ------------------------------------------------------------------------ */
+
+const POLLABLE_EVENTS = ['pay_now_clicked', 'cancel_clicked', 'delivered', 'payment_succeeded', 'payment_failed'];
+
+function eventRow(row) {
+  let payload = {};
+  try {
+    payload = JSON.parse(row.payload || '{}');
+  } catch {
+    payload = {};
+  }
+  return {
+    id: row.id,
+    event: row.event,
+    message_id: row.message_id,
+    reference: payload.reference || null,
+    type: payload.type || null,
+    phone: payload.phone || null,
+    data: payload.data || {},
+    created_at: row.created_at,
+    payload,
+  };
+}
 
 export const apiRouter = Router();
 
@@ -153,6 +185,13 @@ apiRouter.get('/me', async (req, res, next) => {
           }
         : null,
       webhook_configured: Boolean(req.apiKey.webhook_url),
+      events_inbox: {
+        url: `${config.publicUrl}/api/v1/events?unread=1`,
+        ack_url: `${config.publicUrl}/api/v1/events/ack`,
+        poll_url: `${config.publicUrl}/api/v1/events`,
+        auth: 'X-API-Key',
+        note: 'Permanent event inbox for this API key. Poll for pay_now_clicked/delivered/payment events - no callback URL required.',
+      },
     });
   } catch (error) {
     return next(error);
@@ -169,4 +208,108 @@ apiRouter.get('/message-types', (req, res) => {
     recommends: MESSAGE_TYPES[key].recommends,
   }));
   res.json({ success: true, types });
+});
+
+/* -------------------------------------------------------------------------- *
+ * Zero-config event inbox
+ * -------------------------------------------------------------------------- */
+
+apiRouter.get('/events', async (req, res, next) => {
+  try {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50) || 50));
+    const since = String(req.query.since || '').trim();
+    const event = String(req.query.event || '').trim();
+    const unreadOnly = String(req.query.unread || '') === '1' || String(req.query.unread || '') === 'true';
+
+    const clauses = ['api_key_id = ?', 'tenant_id = ?'];
+    const args = [req.apiKey.id, req.tenant.id];
+
+    if (event) {
+      if (!POLLABLE_EVENTS.includes(event)) {
+        return res.status(400).json({ success: false, error: `event must be one of: ${POLLABLE_EVENTS.join(', ')}` });
+      }
+      clauses.push('event = ?');
+      args.push(event);
+    } else {
+      clauses.push(`event IN (${POLLABLE_EVENTS.map(() => '?').join(', ')})`);
+      args.push(...POLLABLE_EVENTS);
+    }
+
+    if (since) {
+      // Accept an ISO timestamp or a delivery/event id as a cursor (created_at of that id)
+      const sinceRow = await one(`SELECT created_at FROM webhook_deliveries WHERE id = ? AND api_key_id = ?`, [since, req.apiKey.id]);
+      const sinceIso = sinceRow ? sinceRow.created_at : since;
+      clauses.push('created_at > ?');
+      args.push(sinceIso);
+    }
+
+    // "Unread" = not acknowledged by the polling consumer.
+    if (unreadOnly) {
+      clauses.push(`(acked_at IS NULL OR acked_at = '')`);
+    }
+
+    const rows = await all(
+      `SELECT id, event, message_id, payload, status, created_at
+         FROM webhook_deliveries
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY created_at ASC
+        LIMIT ${limit + 1}`,
+      args,
+    );
+    const hasMore = rows.length > limit;
+    const items = (hasMore ? rows.slice(0, limit) : rows).map(eventRow);
+    const nextCursor = items.length ? items[items.length - 1].id : null;
+
+    return res.json({
+      success: true,
+      events: items,
+      count: items.length,
+      has_more: hasMore,
+      next_since: nextCursor,
+      // A permanent, key-bound inbox URL the business can poll — no webhook URL needed.
+      inbox: {
+        url: `${config.publicUrl}/api/v1/events?unread=1`,
+        ack_url: `${config.publicUrl}/api/v1/events/ack`,
+        auth: 'X-API-Key (same key you use to send messages)',
+        note: 'Poll this URL to receive Pay Now, delivery and payment events. No callback/webhook URL required.',
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+apiRouter.post('/events/ack', async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).filter(Boolean).slice(0, 200) : [];
+    const before = typeof req.body?.before === 'string' ? req.body.before.trim() : '';
+    if (!ids.length && !before) {
+      return res.status(400).json({ success: false, error: 'Provide ids: ["..."] or before: "<event id or ISO timestamp>"' });
+    }
+
+    let changed = 0;
+    if (ids.length) {
+      const placeholders = ids.map(() => '?').join(', ');
+      const result = await run(
+        `UPDATE webhook_deliveries SET acked_at = ?, updated_at = ?
+          WHERE api_key_id = ? AND tenant_id = ? AND id IN (${placeholders}) AND (acked_at IS NULL OR acked_at = '')`,
+        [nowIso(), nowIso(), req.apiKey.id, req.tenant.id, ...ids],
+      );
+      changed += Number(result?.rowsAffected || 0);
+    }
+    if (before) {
+      const sinceRow = await one(`SELECT created_at FROM webhook_deliveries WHERE id = ? AND api_key_id = ?`, [before, req.apiKey.id]);
+      const sinceIso = sinceRow ? sinceRow.created_at : before;
+      const result = await run(
+        `UPDATE webhook_deliveries SET acked_at = ?, updated_at = ?
+          WHERE api_key_id = ? AND tenant_id = ? AND created_at <= ? AND (acked_at IS NULL OR acked_at = '')`,
+        [nowIso(), nowIso(), req.apiKey.id, req.tenant.id, sinceIso],
+      );
+      changed += Number(result?.rowsAffected || 0);
+    }
+
+    return res.json({ success: true, acked: changed });
+  } catch (error) {
+    return next(error);
+  }
 });

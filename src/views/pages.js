@@ -15,13 +15,14 @@ function safeHost(url) {
   }
 }
 
-export function loginPage({ error, next = '', email = '' }) {
+export function loginPage({ error, next = '', email = '', info = '' }) {
   return authLayout({
     title: 'Sign in',
     body: `
       <span class="auth-badge"><span class="dot"></span> Secure sign in</span>
       <h1>Welcome back</h1>
       <p class="card-sub">Sign in to manage WhatsApp sessions, API keys and message delivery.</p>
+      ${info ? `<div class="alert alert-ok">${escapeHtml(info)}</div>` : ''}
       ${error ? `<div class="alert alert-bad">${escapeHtml(error)}</div>` : ''}
       <form method="post" action="/login">
         <input type="hidden" name="next" value="${escapeHtml(next)}" />
@@ -35,8 +36,46 @@ export function loginPage({ error, next = '', email = '' }) {
         </div>
         <button class="btn btn-block" type="submit">Sign in to console</button>
       </form>
+      <div class="auth-switch" style="margin-top:12px"><a href="/forgot-password">Forgot your password?</a></div>
       <div class="auth-switch">New to ${escapeHtml('Whizpoint')}? <a href="/register">Create an account</a></div>
       <div class="rowline" style="margin-top:14px;font-size:11.5px"><span>Protected workspace</span><span>Encrypted sessions · API keys hashed</span></div>
+    `,
+  });
+}
+
+export function forgotPasswordPage({ error = '', info = '', email = '' }) {
+  return authLayout({
+    title: 'Reset password',
+    body: `
+      <span class="auth-badge"><span class="dot"></span> Account recovery</span>
+      <h1>Reset your password</h1>
+      <p class="card-sub">Enter your account email. If it exists, a secure reset link will be emailed to you (when email delivery is configured). You can also ask an administrator for a reset link from Team &amp; Users.</p>
+      ${info ? `<div class="alert alert-ok">${escapeHtml(info)}</div>` : ''}
+      ${error ? `<div class="alert alert-bad">${escapeHtml(error)}</div>` : ''}
+      <form method="post" action="/forgot-password">
+        <div class="field"><label for="email">Work email</label><input class="input" id="email" name="email" type="email" autocomplete="email" placeholder="you@company.com" value="${escapeHtml(email)}" required /></div>
+        <button class="btn btn-block" type="submit">Send reset link</button>
+      </form>
+      <div class="auth-switch"><a href="/login">Back to sign in</a></div>
+    `,
+  });
+}
+
+export function resetPasswordPage({ error = '', token = '', email = '' }) {
+  return authLayout({
+    title: 'Set new password',
+    body: `
+      <span class="auth-badge"><span class="dot"></span> Account recovery</span>
+      <h1>Choose a new password</h1>
+      <p class="card-sub">Set a new password for <strong>${escapeHtml(email || 'your account')}</strong>.</p>
+      ${error ? `<div class="alert alert-bad">${escapeHtml(error)}</div>` : ''}
+      <form method="post" action="/reset-password">
+        <input type="hidden" name="token" value="${escapeHtml(token)}" />
+        <div class="field"><label for="password">New password</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" minlength="10" placeholder="10+ characters" required /></div>
+        <div class="field"><label for="confirm">Confirm password</label><input class="input" id="confirm" name="confirm" type="password" autocomplete="new-password" placeholder="Repeat password" required /></div>
+        <button class="btn btn-block" type="submit">Update password</button>
+      </form>
+      <div class="auth-switch"><a href="/login">Back to sign in</a></div>
     `,
   });
 }
@@ -290,6 +329,12 @@ export function apiKeysPage({ user, keys, sessions, reveal, query }) {
             ? `<div class="field"><label>Webhook secret</label><div class="code">${escapeHtml(reveal.secret)}</div><div style="margin-top:8px">${copyButton(reveal.secret, 'Copy secret')}</div></div>`
             : ''
         }
+        <div class="card" style="margin:12px 0;background:#f8fafc">
+          <div class="eyebrow">Automatic event inbox (no callback URL needed)</div>
+          <p class="muted" style="margin:6px 0 8px">This key already has a permanent inbox. Your system can poll it with the same API key to receive <strong>Pay Now clicks</strong>, <strong>delivery</strong> and <strong>payment</strong> events &mdash; no webhook/callback URL setup required.</p>
+          <div class="copy-field"><input class="input mono" readonly value="${escapeHtml(`${config.publicUrl}/api/v1/events?unread=1`)}" /><span class="copy-suffix">${copyButton(`${config.publicUrl}/api/v1/events?unread=1`, 'Copy inbox URL')}</span></div>
+          <div class="hint" style="margin-top:8px">Read: <code>GET /api/v1/events?unread=1</code> with header <code>X-API-Key</code>. Acknowledge: <code>POST /api/v1/events/ack</code> body <code>{"ids":["..."]}</code>.</div>
+        </div>
         <div class="alert alert-warn" style="margin-bottom:0">Store the key in your server environment variables. Never place it in browser JavaScript or share it in WhatsApp.</div>
       </div>`
     : '';
@@ -355,7 +400,7 @@ export function apiKeysPage({ user, keys, sessions, reveal, query }) {
               <select id="session_id" name="session_id"><option value="">— Bind later —</option>${sessionOptions}</select>
               <div class="hint">A key cannot send until it is bound to an online session.</div>
             </div>
-            <div class="field"><label for="webhook_url">Webhook URL (optional)</label><input class="input" id="webhook_url" name="webhook_url" placeholder="https://your-site.com/whizpoint-webhook" /><div class="hint">Receives pay_now_clicked, cancel_clicked and delivered events.</div></div>
+            <div class="field"><label for="webhook_url">Webhook URL (optional, for advanced push)</label><input class="input" id="webhook_url" name="webhook_url" placeholder="https://your-site.com/whizpoint-webhook" /><div class="hint">Optional. Leave blank to use the automatic event inbox (no setup) &mdash; your system can poll <code>GET /api/v1/events?unread=1</code> with the same API key. If you add a URL, Whizpoint also pushes events to it in real time.</div></div>
             <div class="field"><label>Allowed message types</label><div class="checkbox-grid">${MESSAGE_TYPE_KEYS.map(
               (type) => `<label class="check"><input type="checkbox" name="types" value="${type}" checked /> ${escapeHtml(MESSAGE_TYPES[type].label)}</label>`,
             ).join('')}</div></div>
@@ -1294,6 +1339,236 @@ export function bulkPage({ user, rows, filters, campaigns, stats, query, page, h
           <tbody>${campaignsHtml}</tbody>
         </table></div>
       </div>
+    `,
+  });
+}
+
+export function teamPage({ user, users, tenants, isPlatformAdmin, revealReset, query }) {
+  const rows = users.length
+    ? users
+        .map((u) => {
+          const resetLink = revealReset && revealReset.userId === u.id ? revealReset.url : '';
+          const resetExpiry = revealReset && revealReset.userId === u.id ? revealReset.expiresAt : '';
+          return `<tr>
+            <td>
+              <strong>${escapeHtml(u.email)}</strong>
+              ${u.id === (user.userId || user.id) ? '<span class="pill" style="margin-left:6px">you</span>' : ''}
+              <div class="muted" style="font-size:12px;margin-top:4px">ID: <span class="mono">${escapeHtml(u.id)}</span></div>
+            </td>
+            <td>${escapeHtml(u.tenant_name || u.tenant_id || '—')}<div class="mono muted" style="font-size:11px">${escapeHtml(u.tenant_id || '')}</div></td>
+            <td>${escapeHtml(u.role || 'user')}</td>
+            <td>${u.is_admin ? badge('online', 'admin') : badge('muted', 'user')}${u.is_suspended ? ` ${badge('failed', 'suspended')}` : ''}</td>
+            <td class="nowrap">${escapeHtml(fmtDate(u.last_login_at, user.tenant.timezone))}</td>
+            <td class="nowrap">${escapeHtml(fmtDate(u.created_at, user.tenant.timezone))}</td>
+            <td>
+              <details ${resetLink ? 'open' : ''}>
+                <summary class="btn btn-ghost btn-sm" style="display:inline-flex;padding:6px 10px">Manage</summary>
+                <div style="min-width:320px;margin-top:10px;text-align:left">
+                  <form method="post" action="/dashboard/team/${escapeHtml(u.id)}/reset-link" style="margin-bottom:8px">
+                    <button class="btn btn-ghost btn-sm" type="submit">Generate password reset link</button>
+                  </form>
+                  ${resetLink ? `<div class="field"><label>Copiable reset link (expires ${escapeHtml(fmtDate(resetExpiry, user.tenant.timezone))})</label><div class="copy-field"><input class="input mono" readonly value="${escapeHtml(resetLink)}" /><span class="copy-suffix">${copyButton(resetLink, 'Copy link')}</span></div><div class="hint">Send this link to the user. It expires in 1 hour and works once.</div></div>` : ''}
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <form method="post" action="/dashboard/team/${escapeHtml(u.id)}/toggle-suspend">
+                      <button class="btn btn-ghost btn-sm" type="submit" ${u.id === (user.userId || user.id) ? 'disabled' : ''}>${u.is_suspended ? 'Activate' : 'Suspend'}</button>
+                    </form>
+                    <form method="post" action="/dashboard/team/${escapeHtml(u.id)}/force-logout">
+                      <button class="btn btn-ghost btn-sm" type="submit">Force sign-out</button>
+                    </form>
+                    <form method="post" action="/dashboard/team/${escapeHtml(u.id)}/delete" data-confirm="Delete this user? This cannot be undone." data-confirm-label="Delete user" data-confirm-danger="1">
+                      <button class="btn btn-ghost btn-sm" type="submit" ${u.id === (user.userId || user.id) ? 'disabled' : ''}>Delete</button>
+                    </form>
+                  </div>
+                </div>
+              </details>
+            </td>
+          </tr>`;
+        })
+        .join('')
+    : `<tr><td colspan="7"><div class="empty">No users found.</div></td></tr>`;
+
+  const tenantOptions = (tenants || [])
+    .filter((t) => t.id !== user.tenantId)
+    .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.business_name || t.name || t.id)}</option>`)
+    .join('');
+
+  return layout({
+    title: 'Team & Users',
+    user,
+    active: 'team',
+    body: `
+      ${flashFromQuery(query)}
+      ${revealReset ? `<div class="card" style="border-color:rgba(29,78,216,.4);margin-bottom:16px;background:#eff6ff">
+        <h3 style="margin:0 0 6px">Password reset link ready</h3>
+        <p class="muted" style="margin:0 0 10px">Valid for 1 hour (until ${escapeHtml(fmtDate(revealReset.expiresAt, user.tenant.timezone))}). Copy and send it to the user — it can be used once.</p>
+        <div class="code" style="word-break:break-all">${escapeHtml(revealReset.url)}</div>
+        <div style="margin-top:10px">${copyButton(revealReset.url, 'Copy reset link')}</div>
+      </div>` : ''}
+      <div class="split" style="margin-bottom:16px">
+        <div>
+          <h2 style="margin:0">Team & Users</h2>
+          <p class="muted" style="margin:4px 0 0">${isPlatformAdmin ? 'Platform admin view: all users across all workspaces.' : 'Users in your workspace.'} Generate copiable password reset links or use the self-service forgot-password page.</p>
+        </div>
+        <span class="pill">${users.length} user${users.length === 1 ? '' : 's'}</span>
+      </div>
+
+      <div class="grid grid-2" style="align-items:start">
+        <div class="card">
+          <h3 style="margin-top:0">Create user</h3>
+          <p class="card-sub">Create a user account. Share the sign-in email and a reset link (or temporary password) with them.</p>
+          <form method="post" action="/dashboard/team/create">
+            ${isPlatformAdmin ? `<div class="field"><label>Workspace / tenant</label><select class="input" name="tenant_id"><option value="${escapeHtml(user.tenantId)}">${escapeHtml(user.tenant.businessName || user.tenant.name)} (current)</option>${tenantOptions}</select></div>` : `<input type="hidden" name="tenant_id" value="${escapeHtml(user.tenantId)}" />`}
+            <div class="field"><label>Email</label><input class="input" name="email" type="email" placeholder="user@company.com" required /></div>
+            <div class="field"><label>Temporary password</label><input class="input" name="password" type="text" minlength="10" placeholder="At least 10 characters" required /><div class="hint">The user can change it after sign-in, or you can generate a reset link.</div></div>
+            <div class="field"><label>Role</label><select class="input" name="role"><option value="owner">owner</option><option value="staff">staff</option><option value="member" selected>member</option></select></div>
+            ${isPlatformAdmin ? `<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" name="is_admin" value="1" /> <span>Platform admin (can see all users/logs)</span></label>` : ''}
+            <button class="btn btn-primary" type="submit">Create user</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0">Account recovery</h3>
+          <p class="card-sub">For any user who forgot their password:</p>
+          <ul style="margin:0 0 12px 18px;color:var(--muted);line-height:1.7">
+            <li>Use <strong>Generate password reset link</strong> in the table — copy and send it on WhatsApp/email.</li>
+            <li>Or direct them to <a href="${escapeHtml(config.publicUrl)}/forgot-password" target="_blank" rel="noreferrer">${escapeHtml(config.publicUrl)}/forgot-password</a> (sends email automatically when Brevo is configured).</li>
+            <li>Reset links expire in 1 hour and can be used once.</li>
+          </ul>
+          <div class="copy-field"><input class="input mono" readonly value="${escapeHtml(config.publicUrl + '/forgot-password')}" /><span class="copy-suffix">${copyButton(config.publicUrl + '/forgot-password', 'Copy forgot-password URL')}</span></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="split">
+          <div>
+            <h3 style="margin:0">All users</h3>
+            <p class="card-sub" style="margin:4px 0 0">Manage access, suspend accounts, force sign-out, or generate recovery links.</p>
+          </div>
+        </div>
+        <div class="table-wrap" style="margin-top:12px"><table>
+          <thead><tr><th>User</th><th>Workspace</th><th>Role</th><th>Status</th><th>Last login</th><th>Created</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </div>
+    `,
+  });
+}
+
+export function logsPage({ user, isPlatformAdmin, query }) {
+  return layout({
+    title: 'System Logs',
+    user,
+    active: 'logs',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="split" style="margin-bottom:16px">
+        <div>
+          <h2 style="margin:0">System Logs</h2>
+          <p class="muted" style="margin:4px 0 0">Realtime operational feed: messages, deliveries, Pay Now clicks, payment events, webhooks and audit actions. ${isPlatformAdmin ? 'Platform admin view (all workspaces).' : 'Scoped to your workspace.'}</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="pill" id="logs-status"><span class="live-dot"></span> connecting…</span>
+          <button class="btn btn-ghost btn-sm" type="button" id="logs-pause">Pause</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="logs-clear">Clear</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:12px">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+          <div class="field" style="margin:0;min-width:180px"><label>Filter</label>
+            <select class="input" id="logs-filter">
+              <option value="all">All events</option>
+              <option value="message">Messages</option>
+              <option value="webhook">Webhooks / callbacks</option>
+              <option value="button">Button clicks</option>
+              <option value="payment">Payments</option>
+              <option value="audit">Audit / auth</option>
+              <option value="session">WhatsApp sessions</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0;min-width:220px"><label>Search</label><input class="input" id="logs-search" placeholder="phone, reference, email, event…" /></div>
+          <div class="muted" style="font-size:12px;padding-bottom:10px">Shows latest 200; new events stream in live.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Time</th><th>Kind</th><th>Event</th><th>Detail</th><th>Status</th></tr></thead>
+          <tbody id="logs-body"><tr><td colspan="5"><div class="empty">Loading logs…</div></td></tr></tbody>
+        </table></div>
+      </div>
+
+      <script>
+      (() => {
+        const body = document.getElementById('logs-body');
+        const statusEl = document.getElementById('logs-status');
+        const filterEl = document.getElementById('logs-filter');
+        const searchEl = document.getElementById('logs-search');
+        const pauseBtn = document.getElementById('logs-pause');
+        const clearBtn = document.getElementById('logs-clear');
+        let rows = [];
+        let paused = false;
+        let pending = [];
+        const maxRows = 200;
+        function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+        function badge(status){
+          const s=String(status||'').toLowerCase();
+          const map={delivered:'ok',sent:'ok',paid:'ok',online:'ok',success:'ok',active:'ok',logged:'info',pay_now_clicked:'info',click:'info',clicked:'info',queued:'warn',sending:'warn',pending:'warn',open:'warn',pay_now_clicked_clicked:'info',failed:'bad',error:'bad',cancelled:'bad',revoked:'bad',logged_out:'bad',suspended:'bad'};
+          const cls=map[s]||'muted';
+          return '<span class="badge badge-'+cls+'"><span class="dot"></span>'+esc(status||'—')+'</span>';
+        }
+        function matches(row){
+          const f=filterEl.value; if(f!=='all' && row.kind!==f) return false;
+          const q=searchEl.value.trim().toLowerCase(); if(!q) return true;
+          return JSON.stringify(row).toLowerCase().includes(q);
+        }
+        function fmtTs(ts){
+          if(!ts) return {time:'', ago:''};
+          const d = new Date(ts);
+          if(isNaN(d.getTime())) return {time:String(ts), ago:''};
+          const time = d.toLocaleTimeString([], {hour12:false});
+          const diff = Math.max(0, Math.floor((Date.now()-d.getTime())/1000));
+          const ago = diff<10 ? 'just now' : diff<60 ? diff+'s ago' : diff<3600 ? Math.floor(diff/60)+'m ago' : diff<86400 ? Math.floor(diff/3600)+'h ago' : Math.floor(diff/86400)+'d ago';
+          return {time, ago};
+        }
+        function render(){
+          const shown = rows.filter(matches).slice(0,maxRows);
+          if(!shown.length){ body.innerHTML='<tr><td colspan="5"><div class="empty">No log events match.</div></td></tr>'; return; }
+          body.innerHTML = shown.map(r => { const t = fmtTs(r.ts); return '<tr>'
+            + '<td class="nowrap">'+esc(t.time)+'<div class="muted" style="font-size:11px">'+esc(t.ago)+'</div></td>'
+            + '<td><span class="pill">'+esc(r.kind||'')+'</span></td>'
+            + '<td><strong>'+esc(r.event||'')+'</strong>'+(r.ref?'<div class="mono muted" style="font-size:11px">'+esc(r.ref)+'</div>':'')+'</td>'
+            + '<td style="max-width:520px">'+esc(r.detail||'')+(r.meta?'<div class="mono muted" style="font-size:11px;margin-top:4px;white-space:pre-wrap">'+esc(r.meta)+'</div>':'')+'</td>'
+            + '<td>'+badge(r.status)+'</td>'
+          + '</tr>'; }).join('');
+        }
+        function add(items){
+          if(!Array.isArray(items)) items=[items];
+          if(paused){ pending.push(...items); statusEl.innerHTML='<span class="live-dot" style="background:#f59e0b"></span> paused ('+pending.length+' new)'; return; }
+          const seen = new Set(rows.map(r=>r.id));
+          for(const it of items){ if(!it || !it.id || seen.has(it.id)) continue; seen.add(it.id); rows.unshift(it); }
+          rows.sort((a,b)=>String(b.ts||'').localeCompare(String(a.ts||'')));
+          if(rows.length>maxRows) rows = rows.slice(0,maxRows);
+          render();
+        }
+        async function loadInitial(){
+          try{ const r = await fetch('/dashboard/api/logs?limit=120', {credentials:'same-origin'}); const d = await r.json(); rows = Array.isArray(d.items)?d.items:[]; render(); }
+          catch(e){ body.innerHTML='<tr><td colspan="5"><div class="empty">Failed to load logs.</div></td></tr>'; }
+        }
+        function connect(){
+          if(!window.EventSource){ statusEl.textContent='live unavailable'; return; }
+          const es = new EventSource('/dashboard/api/logs/stream');
+          es.onopen = () => { statusEl.innerHTML='<span class="live-dot"></span> live'; };
+          es.onmessage = (ev) => { try{ const d = JSON.parse(ev.data); if(d && d.items) add(d.items); else if(d && d.id) add([d]); }catch(_){ } };
+          es.onerror = () => { statusEl.innerHTML='<span class="live-dot" style="background:#f59e0b"></span> reconnecting…'; };
+        }
+        filterEl.addEventListener('change', render);
+        searchEl.addEventListener('input', render);
+        pauseBtn.addEventListener('click', () => { paused=!paused; pauseBtn.textContent=paused?'Resume':'Pause'; if(!paused && pending.length){ add(pending); pending=[]; statusEl.innerHTML='<span class="live-dot"></span> live'; } else if(paused){ statusEl.innerHTML='<span class="live-dot" style="background:#f59e0b"></span> paused'; } });
+        clearBtn.addEventListener('click', () => { rows=[]; pending=[]; render(); });
+        loadInitial().then(connect);
+      })();
+      </script>
     `,
   });
 }

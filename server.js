@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { config, APP_NAME } from './src/config.js';
 import { initDb, all, one, run, nowIso, newId, audit } from './src/db.js';
-import { hashPassword, verifyPassword, randomToken } from './src/crypto.js';
+import { hashPassword, verifyPassword, randomToken, sha256Hex } from './src/crypto.js';
 import {
   parseCookies,
   getSessionUser,
@@ -18,7 +18,7 @@ import { apiRouter } from './src/routes/api.js';
 import { dashboardRouter } from './src/routes/dashboard.js';
 import { linkerRouter } from './src/routes/linker.js';
 import { docsRouter } from './src/routes/docs.js';
-import { loginPage, registerPage } from './src/views/pages.js';
+import { loginPage, registerPage, forgotPasswordPage, resetPasswordPage } from './src/views/pages.js';
 import { landingPage } from './src/views/landing.js';
 import { notFoundPage } from './src/views/docs.js';
 import { payPage, payNotFoundPage } from './src/views/pay.js';
@@ -31,7 +31,7 @@ import { manager } from './src/wa/manager.js';
 import { startDispatcher, stopDispatcher } from './src/messages/dispatcher.js';
 import { startWebhookWorker, stopWebhookWorker } from './src/webhooks.js';
 import { startLinkerCleanup } from './src/wa/linker.js';
-import { sendTicketNotificationEmail } from './src/email.js';
+import { sendTicketNotificationEmail, sendEmail, isEmailConfigured } from './src/email.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -238,7 +238,8 @@ export function buildApp() {
   app.get('/login', asyncHandler(async (req, res) => {
     const user = await getSessionUser(req);
     if (user) return res.redirect('/dashboard');
-    res.send(loginPage({ next: safeNext(req.query.next), email: String(req.query.email || '') }));
+    const info = req.query.reset === '1' ? 'Password updated. Sign in with your new password.' : '';
+    res.send(loginPage({ next: safeNext(req.query.next), email: String(req.query.email || ''), info }));
   }));
 
   app.post('/login', asyncHandler(async (req, res) => {
@@ -255,6 +256,9 @@ export function buildApp() {
     const user = await one(`SELECT * FROM users WHERE email = ?`, [email]);
     if (!user || !verifyPassword(password, user.password_hash)) {
       return res.status(401).send(loginPage({ error: 'Invalid email or password.', next, email }));
+    }
+    if (user.is_suspended) {
+      return res.status(403).send(loginPage({ error: 'This account is suspended. Contact your administrator.', next, email }));
     }
     await createSession(res, req, user.id, user.tenant_id);
     await run(`UPDATE users SET last_login_at = ? WHERE id = ?`, [nowIso(), user.id]);
@@ -306,9 +310,11 @@ export function buildApp() {
       `INSERT INTO tenants (id, name, business_name, timezone, created_at) VALUES (?, ?, ?, 'Africa/Nairobi', ?)`,
       [tenantId, org, org, createdAt],
     );
+    const isFirstUser = !(await one(`SELECT id FROM users LIMIT 1`));
+    const isAdmin = isFirstUser || config.adminEmails.includes(email) ? 1 : 0;
     await run(
-      `INSERT INTO users (id, tenant_id, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, 'owner', ?)`,
-      [userId, tenantId, email, hashPassword(password), createdAt],
+      `INSERT INTO users (id, tenant_id, email, password_hash, role, is_admin, created_at) VALUES (?, ?, ?, ?, 'owner', ?, ?)`,
+      [userId, tenantId, email, hashPassword(password), isAdmin, createdAt],
     );
 
     await createSession(res, req, userId, tenantId);
@@ -332,6 +338,76 @@ export function buildApp() {
     if (token) await run(`DELETE FROM auth_sessions WHERE token_hash = ?`, [hashSessionToken(token)]);
     clearSession(res);
     res.redirect('/login');
+  }));
+
+  /* -------------------------- Password recovery -------------------------- */
+
+  app.get('/forgot-password', asyncHandler(async (_req, res) => {
+    res.send(forgotPasswordPage({}));
+  }));
+
+  app.post('/forgot-password', asyncHandler(async (req, res) => {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const limiter = rateLimit(`forgot:${clientIp(req)}`, 8, 15 * 60 * 1000);
+    if (!limiter.allowed) {
+      return res.status(429).send(forgotPasswordPage({ error: 'Too many requests. Please wait a few minutes and try again.', email }));
+    }
+    if (!email) return res.status(400).send(forgotPasswordPage({ error: 'Enter your email address.', email }));
+
+    const user = await one(`SELECT id, tenant_id, email FROM users WHERE email = ?`, [email]);
+    if (user) {
+      const token = randomToken(32);
+      const resetId = `pr_${randomToken(10).replace(/[^a-z0-9]/gi, '').slice(0, 16)}`;
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      await run(
+        `INSERT INTO password_resets (id, user_id, tenant_id, token_hash, expires_at, used_at, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+        [resetId, user.id, user.tenant_id, sha256Hex(token), expiresAt, 'self-service', nowIso()],
+      );
+      const resetUrl = `${config.publicUrl}/reset-password?token=${encodeURIComponent(token)}`;
+      try {
+        if (isEmailConfigured()) {
+          await sendEmail({
+            to: user.email,
+            subject: `${APP_NAME} password reset`,
+            html: `<p>We received a request to reset your ${APP_NAME} password.</p><p><a href="${resetUrl}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>This link expires in 1 hour. If you did not request this, ignore this email.</p><p style="color:#666;font-size:12px">Or copy this link: ${resetUrl}</p>`,
+            text: `Reset your ${APP_NAME} password: ${resetUrl} (expires in 1 hour)`,
+          });
+        }
+      } catch (e) {
+        console.error('[auth] reset email failed', e?.message || e);
+      }
+      await audit(user.tenant_id, email, 'auth.password_reset_requested', { user_id: user.id });
+    }
+    return res.send(forgotPasswordPage({ info: 'If that email exists, a reset link has been created. Check your inbox. If you do not receive it, ask your administrator to generate a reset link from the dashboard.', email: '' }));
+  }));
+
+  app.get('/reset-password', asyncHandler(async (req, res) => {
+    const token = String(req.query.token || '').trim();
+    if (!token) return res.status(400).send(forgotPasswordPage({ error: 'Invalid reset link. Request a new one.' }));
+    const row = await one(`SELECT pr.*, u.email FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.token_hash = ?`, [sha256Hex(token)]);
+    if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now()) {
+      return res.status(400).send(forgotPasswordPage({ error: 'This reset link is invalid or has expired. Request a new one.' }));
+    }
+    return res.send(resetPasswordPage({ token, email: row.email }));
+  }));
+
+  app.post('/reset-password', asyncHandler(async (req, res) => {
+    const token = String(req.body.token || '').trim();
+    const password = String(req.body.password || '');
+    const confirm = String(req.body.confirm || '');
+    if (!token) return res.status(400).send(forgotPasswordPage({ error: 'Invalid reset link. Request a new one.' }));
+    const row = await one(`SELECT pr.*, u.email FROM password_resets pr JOIN users u ON u.id = pr.user_id WHERE pr.token_hash = ?`, [sha256Hex(token)]);
+    if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now()) {
+      return res.status(400).send(forgotPasswordPage({ error: 'This reset link is invalid or has expired. Request a new one.' }));
+    }
+    if (password.length < 10) return res.status(400).send(resetPasswordPage({ error: 'Password must be at least 10 characters.', token, email: row.email }));
+    if (password !== confirm) return res.status(400).send(resetPasswordPage({ error: 'Passwords do not match.', token, email: row.email }));
+    await run(`UPDATE users SET password_hash = ? WHERE id = ?`, [hashPassword(password), row.user_id]);
+    await run(`UPDATE password_resets SET used_at = ? WHERE id = ?`, [nowIso(), row.id]);
+    await run(`DELETE FROM auth_sessions WHERE user_id = ?`, [row.user_id]);
+    await audit(row.tenant_id, row.email, 'auth.password_reset_completed', { user_id: row.user_id });
+    return res.redirect('/login?reset=1&email=' + encodeURIComponent(row.email));
   }));
 
   /* ------------------------------- Dashboard ----------------------------- */

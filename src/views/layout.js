@@ -105,6 +105,10 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5v-16Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg>',
   settings:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>',
+  team:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="10" r="2"/><path d="M5.5 16.5c.5-1.8 1.6-2.5 3-2.5s2.5.7 3 2.5"/><path d="M14 9h4.5M14 12.5h4.5"/></svg>',
+  logs:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6.5 4 13L16 12h5"/></svg>',
   bolt:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2Z"/></svg>',
   shield:
@@ -138,14 +142,18 @@ const NAV = [
   },
   {
     label: 'Account',
-    items: [{ href: '/dashboard/settings', label: 'Account Settings', key: 'settings', icon: 'settings' }],
+    items: [
+      { href: '/dashboard/team', label: 'Team & Users', key: 'team', icon: 'team' },
+      { href: '/dashboard/logs', label: 'System Logs', key: 'logs', icon: 'logs' },
+      { href: '/dashboard/settings', label: 'Account Settings', key: 'settings', icon: 'settings' },
+    ],
   },
 ];
 
-function brandMarkup({ publicBrand = false } = {}) {
+function brandMarkup({ publicBrand = false, showTagline = true } = {}) {
   return `<a class="brand${publicBrand ? ' brand-public' : ''}" href="/">
     <span class="brand-mark"><span>W</span></span>
-    <span class="brand-text"><strong>${APP_NAME}</strong><small>${APP_TAGLINE}</small></span>
+    <span class="brand-text"><strong>${APP_NAME}</strong>${showTagline ? `<small>${APP_TAGLINE}</small>` : ''}</span>
   </a>`;
 }
 
@@ -418,18 +426,13 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
   <div class="app">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
-        ${brandMarkup()}
+        ${brandMarkup({ showTagline: false })}
         <button class="icon-btn sidebar-close" type="button" data-nav-toggle aria-label="Close menu">
           <span class="bars"><i></i><i></i></span>
         </button>
       </div>
       <nav class="nav" aria-label="Dashboard navigation">${sidebarNav(active)}</nav>
       <div class="sidebar-foot">
-        <div class="sidebar-card">
-          <span class="sidebar-card-eyebrow">Messaging API</span>
-          <div class="sidebar-card-row"><span class="live-dot"></span> Ready for requests</div>
-          <a href="/docs" class="sidebar-card-link">View integration docs →</a>
-        </div>
         <div class="user-chip">
           <span class="avatar">${escapeHtml((user?.tenant?.businessName || user?.email || 'W').slice(0, 1).toUpperCase())}</span>
           <span class="user-meta">
@@ -448,7 +451,7 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
         <button class="icon-btn" type="button" data-nav-toggle aria-label="Open menu" aria-expanded="false">
           <span class="bars"><i></i><i></i><i></i></span>
         </button>
-        ${brandMarkup()}
+        ${brandMarkup({ showTagline: false })}
         <a class="btn btn-ghost btn-sm" href="/linker">Link</a>
       </div>
 
@@ -456,7 +459,7 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
         <div class="topbar-lead">
           <span class="eyebrow">${escapeHtml(APP_NAME)} console</span>
           <h1>${escapeHtml(title)}</h1>
-          <p class="muted">${escapeHtml(APP_TAGLINE)} · manage sessions, keys and delivery in one place.</p>
+          <p class="muted">Manage sessions, API keys and message delivery in one place.</p>
         </div>
         <div class="topbar-actions">
           <a class="btn btn-ghost btn-sm" href="/docs">Integration docs</a>
@@ -599,13 +602,7 @@ svg{display:block}
 .nav-icon{width:19px;height:19px;flex:none;color:currentColor;opacity:.9}
 .nav-icon svg{width:19px;height:19px}
 .sidebar-foot{margin-top:auto;display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--line);padding-top:16px}
-.sidebar-card{background:linear-gradient(145deg,var(--blue-ink),#123a86 62%,#1d4ed8);color:#eaf1ff;border-radius:14px;padding:13px 14px;box-shadow:var(--shadow-blue);position:relative;overflow:hidden}
-.sidebar-card::after{content:"";position:absolute;width:90px;height:90px;border-radius:50%;background:radial-gradient(circle,rgba(246,214,127,.55),transparent 65%);right:-26px;top:-30px}
-.sidebar-card-eyebrow{display:block;font-size:9.5px;font-weight:800;letter-spacing:.13em;text-transform:uppercase;color:var(--gold-soft)}
-.sidebar-card-row{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;margin:6px 0 8px}
 .live-dot{width:7px;height:7px;border-radius:50%;background:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.25);flex:none}
-.sidebar-card-link{color:#dbe7ff;font-size:11.5px;font-weight:700}
-.sidebar-card-link:hover{color:var(--gold-soft)}
 .user-chip{display:flex;gap:10px;align-items:center;padding:4px 6px}
 .avatar{width:36px;height:36px;border-radius:12px;background:linear-gradient(135deg,var(--blue-tint),#dbe7ff);border:1px solid #d4e1ff;display:grid;place-items:center;font-weight:800;color:var(--blue-700);flex:none}
 .user-meta strong{display:block;font-size:12.5px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

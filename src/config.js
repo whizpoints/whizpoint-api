@@ -68,6 +68,10 @@ export const config = {
   alertEmail: (process.env.ALERT_EMAIL || '').trim(),
   disconnectAlertDelaySeconds: Number(process.env.DISCONNECT_ALERT_DELAY_SECONDS || 60),
   alertCooldownMinutes: Number(process.env.ALERT_COOLDOWN_MINUTES || 15),
+  adminEmails: String(process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || 'admin@whizpoint.app')
+    .split(/[;,]/)
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean),
   brevo: {
     apiKey: (process.env.BREVO_API_KEY || '').trim(),
     fromEmail: (process.env.BREVO_FROM_EMAIL || '').trim(),

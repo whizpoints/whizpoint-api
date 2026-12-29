@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import { one, run, nowIso, newId } from '../db.js';
+import { one, all, run, nowIso, newId } from '../db.js';
 import { randomToken } from '../crypto.js';
 import { displayPhone, normalizePhone } from '../phone.js';
 import { renderMessage, formatAmount } from '../messages/render.js';
@@ -62,7 +62,46 @@ function friendlyFailure(code, desc, payerPhone) {
   }
 }
 
+async function emitPaymentEvent(intent, event, extra = {}) {
+  try {
+    const keyIds = intent.api_key_id
+      ? [intent.api_key_id]
+      : (await all(`SELECT id FROM api_keys WHERE tenant_id = ? AND status = 'active'`, [intent.tenant_id])).map((r) => r.id);
+    const reference = intent.invoice_ref || intent.account_ref || intent.id;
+    await Promise.allSettled(
+      keyIds.map((apiKeyId) =>
+        enqueueWebhook({
+          tenantId: intent.tenant_id,
+          apiKeyId,
+          messageId: intent.message_id || null,
+          event,
+          payload: {
+            event,
+            reference,
+            type: 'payment',
+            phone: extra.payer_phone || intent.payer_phone || intent.from_phone,
+            data: {
+              intent_id: intent.id,
+              amount: intent.amount,
+              currency: 'KES',
+              mpesa_receipt: extra.mpesa_receipt || intent.mpesa_receipt || null,
+              account_ref: intent.account_ref || null,
+              invoice_ref: intent.invoice_ref || null,
+              result_code: extra.result_code ?? intent.result_code ?? null,
+              result_desc: extra.result_desc || intent.result_desc || null,
+              status: extra.status || (event === 'payment_succeeded' ? 'paid' : 'failed'),
+            },
+          },
+        }),
+      ),
+    );
+  } catch (error) {
+    console.warn('[payments] event webhook enqueue failed:', error.message);
+  }
+}
+
 async function notifyFailure(intent, code, desc) {
+  await emitPaymentEvent(intent, 'payment_failed', { result_code: code, result_desc: desc, status: 'failed' });
   const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [intent.tenant_id]);
   const { title, body } = friendlyFailure(code, desc, intent.payer_phone || intent.from_phone);
   await send(intent.session_id, intent.from_phone, { title, body, footer: footerFor(tenant) });
@@ -563,6 +602,11 @@ export async function finalizePayment(parsed) {
         nowIso(),
         intent.id,
       ],
+    );
+    await emitPaymentEvent(
+      { ...intent, payer_phone: payerPhone, mpesa_receipt: parsed.mpesa_receipt, result_code: parsed.result_code, result_desc: parsed.result_desc },
+      'payment_succeeded',
+      { mpesa_receipt: parsed.mpesa_receipt, result_code: parsed.result_code, result_desc: parsed.result_desc || 'Success', status: 'paid', payer_phone: payerPhone },
     );
     await sendReceipt({ ...intent, mpesa_receipt: parsed.mpesa_receipt, payer_phone: payerPhone }).catch((error) => {
       console.warn('[payments] receipt delivery failed:', error.message);

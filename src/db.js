@@ -130,6 +130,7 @@ const SCHEMA = [
     updated_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_webhook_status ON webhook_deliveries(status, next_attempt_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_webhook_poll ON webhook_deliveries(api_key_id, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS templates (
     tenant_id TEXT NOT NULL,
     type TEXT NOT NULL,
@@ -146,6 +147,18 @@ const SCHEMA = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_log(tenant_id, id)`,
+  `CREATE TABLE IF NOT EXISTS password_resets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_password_resets_hash ON password_resets(token_hash)`,
 
   // ---------------------------------------------------------------------
   // Payments (M-Pesa Daraja STK push). Credentials are encrypted per tenant.
@@ -249,12 +262,21 @@ const TENANT_COLUMNS = [
   ['slug', 'TEXT'],
 ];
 
+const USER_COLUMNS = [
+  ['is_admin', 'INTEGER NOT NULL DEFAULT 0'],
+  ['is_suspended', 'INTEGER NOT NULL DEFAULT 0'],
+  ['suspended_at', 'TEXT'],
+];
+
 // Payment settings columns added after the first release. Buy Goods (Till)
 // needs the store/head-office shortcode and the till number kept apart.
 const PAYMENT_COLUMNS = [['till_number', 'TEXT']];
 
 // Silent STK retries already used for this intent (transient failures only).
 const PAYMENT_INTENT_COLUMNS = [['retry_count', 'INTEGER DEFAULT 0']];
+
+// Polling inbox acknowledgement (does not affect push-webhook delivery status).
+const WEBHOOK_DELIVERY_COLUMNS = [['acked_at', 'TEXT']];
 
 // Bulk sends link messages back to a customer row and a campaign batch.
 const MESSAGE_COLUMNS = [
@@ -283,6 +305,22 @@ export async function initDb() {
   }
   for (const [column, definition] of MESSAGE_COLUMNS) {
     await ensureColumn('messages', column, definition);
+  }
+  for (const [column, definition] of USER_COLUMNS) {
+    await ensureColumn('users', column, definition);
+  }
+  for (const [column, definition] of WEBHOOK_DELIVERY_COLUMNS) {
+    await ensureColumn('webhook_deliveries', column, definition);
+  }
+  // Bootstrap platform admin(s): configured ADMIN_EMAILS always get admin,
+  // and if no admin exists yet, promote the earliest registered user so the
+  // system owner is never locked out of user management.
+  for (const email of config.adminEmails || []) {
+    await run(`UPDATE users SET is_admin = 1 WHERE email = ?`, [email]);
+  }
+  const anyAdmin = await one(`SELECT id FROM users WHERE is_admin = 1 LIMIT 1`);
+  if (!anyAdmin) {
+    await run(`UPDATE users SET is_admin = 1 WHERE id = (SELECT id FROM users ORDER BY created_at ASC LIMIT 1)`);
   }
 }
 

@@ -559,9 +559,28 @@ sequenceDiagram
 
 ---
 
-## 09. Webhooks
+## 09. Events (zero-config inbox) & Webhooks
 
-Add your HTTPS webhook URL to the API key to receive real-time events.
+Every event is **automatically recorded against the API key that sent the message — permanently linked and with no callback/webhook URL required**. Push webhooks to an HTTPS URL are optional.
+
+### Automatic Event Inbox (recommended — zero setup)
+
+Poll your key's inbox with the same `X-API-Key` header you already use to send messages, then acknowledge what your system processed:
+
+```bash
+# 1. Read unread events for this API key (no callback URL needed)
+curl -H "X-API-Key: YOUR_API_KEY" "https://wam.whizpoint.app/api/v1/events?unread=1"
+
+# 2. Acknowledge processed events by id (or pass {"before":"<id or ISO time>"})
+curl -X POST -H "X-API-Key: YOUR_API_KEY" -H "Content-Type: application/json" \
+  -d '{"ids":["wh_..."]}' "https://wam.whizpoint.app/api/v1/events/ack"
+```
+
+`GET /api/v1/events` supports `unread=1`, `event=<type>`, `limit=<1-200>`, and `since=<event id or ISO timestamp>` (the response's `next_since` is a ready cursor). Each key only ever sees its own events. `GET /api/v1/me` also returns the inbox URLs under `events_inbox`.
+
+### Optional push webhooks
+
+If you prefer push delivery instead of polling, add your HTTPS webhook URL to the API key. Whizpoint POSTs a signed JSON event to that URL (the inbox continues to record events in parallel).
 
 ### Events
 
@@ -570,6 +589,8 @@ Add your HTTPS webhook URL to the API key to receive real-time events.
 | `pay_now_clicked` | Pay Now tapped **or** `PAY <invoice_ref>` replied | Look up `reference`, start your collection process |
 | `cancel_clicked` | Cancel tapped **or** `CANCEL` replied | Close/cancel the pending payment intent |
 | `delivered` | WhatsApp confirmed delivery (once per message) | Update delivery analytics |
+| `payment_succeeded` | Linked M-Pesa STK payment completed | Reconcile `data.mpesa_receipt` and `data.amount` for `reference` |
+| `payment_failed` | Linked M-Pesa STK payment failed after retries | Follow up with subscriber (`data.result_desc`) |
 
 ### Headers on every delivery
 
@@ -685,6 +706,8 @@ app.listen(8080);
 | `GET /api/v1/messages/:id` | `X-API-Key` | Status, rendered content, attempts, error, timestamps |
 | `GET /api/v1/me` | `X-API-Key` | Account, key name/prefix, allowed types, rate limit, session state, webhook configured |
 | `GET /api/v1/message-types` | `X-API-Key` | Allowed types with required/recommended fields |
+| `GET /api/v1/events` | `X-API-Key` | Zero-config event inbox (`unread=1`, `event`, `since`, `limit`) — no callback URL needed |
+| `POST /api/v1/events/ack` | `X-API-Key` | Acknowledge inbox events (`{"ids":[...]}` or `{"before":"..."}`) |
 | `GET /health` | public | Liveness probe |
 
 ### Message statuses
@@ -719,7 +742,9 @@ Sign in at **https://wam.whizpoint.app/login** to manage the service.
 | :--- | :--- | :--- |
 | Overview | `/dashboard` | Tenant KPIs, quick links, session health |
 | WhatsApp Session | `/dashboard/session` | Claim the linked number, check `online` status, restart/revoke |
-| API Keys | `/dashboard/api-keys` | Create, update and revoke keys; set webhook URL & secret |
+| API Keys | `/dashboard/api-keys` | Create, update and revoke keys; copy automatic inbox URL; optional webhook URL & secret |
+| Team & Users | `/dashboard/team` | View all users, create users, generate copiable password reset links, suspend, force sign-out |
+| System Logs | `/dashboard/logs` | Live real-time feed of messages, deliveries, button clicks, webhooks, payments and audit events |
 | Message Types | `/dashboard/templates` | Customise message bodies with `{{field}}` placeholders |
 | Test Sender | `/dashboard/test` | Send a sample message manually |
 | Delivery Reports | `/dashboard/messages` | Search messages, view rendered content, errors and webhook attempts |

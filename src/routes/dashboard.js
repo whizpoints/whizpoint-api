@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { config } from '../config.js';
+import { config, APP_NAME } from '../config.js';
 import { one, all, run, nowIso, newId, audit } from '../db.js';
-import { encryptJson, randomApiKey, randomToken, sha256Hex } from '../crypto.js';
+import { encryptJson, randomApiKey, randomToken, sha256Hex, hashPassword } from '../crypto.js';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
 import { manager } from '../wa/manager.js';
@@ -9,7 +9,7 @@ import { createOutboundMessage, resendMessage } from '../messages/service.js';
 import { MESSAGE_TYPE_KEYS, isMessageType, validateMessageInput } from '../messages/types.js';
 import { renderMessage, supportPageUrl, supportSlug } from '../messages/render.js';
 import { normalizePhone } from '../phone.js';
-import { isEmailConfigured, sendTestEmail } from '../email.js';
+import { isEmailConfigured, sendTestEmail, sendEmail } from '../email.js';
 import {
   overviewPage,
   sessionPage,
@@ -22,9 +22,375 @@ import {
   customersPage,
   bulkPage,
   ticketsPage,
+  teamPage,
+  logsPage,
 } from '../views/pages.js';
 
 export const dashboardRouter = Router();
+
+function isPlatformAdmin(req) {
+  return Boolean(req.user?.isAdmin) || config.adminEmails.includes(String(req.user?.email || '').toLowerCase());
+}
+
+async function ensureAdminUserFlag(req) {
+  if (req.user?.isAdmin) return true;
+  if (config.adminEmails.includes(String(req.user?.email || '').toLowerCase())) {
+    await run(`UPDATE users SET is_admin = 1 WHERE id = ?`, [req.user.userId || req.user.id]);
+    req.user.isAdmin = true;
+    return true;
+  }
+  return false;
+}
+
+/* ----------------------------- Team & Users ------------------------------ */
+
+async function loadTeamData(user, platformAdmin) {
+  const scopeWhere = platformAdmin ? '' : 'WHERE u.tenant_id = ?';
+  const scopeArgs = platformAdmin ? [] : [user.tenantId];
+  const [users, tenants] = await Promise.all([
+    all(
+      `SELECT u.id, u.tenant_id, u.email, u.role, u.is_admin, u.is_suspended, u.created_at, u.last_login_at,
+              t.name AS tenant_name
+         FROM users u
+         LEFT JOIN tenants t ON t.id = u.tenant_id
+         ${scopeWhere}
+         ORDER BY u.created_at DESC
+         LIMIT 500`,
+      scopeArgs,
+    ),
+    platformAdmin ? all(`SELECT id, name, business_name FROM tenants ORDER BY created_at DESC`) : Promise.resolve([]),
+  ]);
+  return { users, tenants };
+}
+
+dashboardRouter.get('/team', async (req, res, next) => {
+  try {
+    const platformAdmin = await ensureAdminUserFlag(req) || isPlatformAdmin(req);
+    const { users, tenants } = await loadTeamData(req.user, platformAdmin);
+    return res.send(teamPage({ user: req.user, users, tenants, isPlatformAdmin: platformAdmin, revealReset: null, query: req.query }));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/team/create', async (req, res, next) => {
+  try {
+    const platformAdmin = isPlatformAdmin(req);
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const rawRole = String(req.body.role || 'member').trim().toLowerCase();
+    const role = ['owner', 'staff', 'member'].includes(rawRole) ? rawRole : 'member';
+    const isAdminFlag = platformAdmin && req.body.is_admin ? 1 : 0;
+    const targetTenantId = platformAdmin && req.body.tenant_id ? String(req.body.tenant_id).trim() : req.user.tenantId;
+
+    if (!EMAIL_RE.test(email)) {
+      return res.redirect('/dashboard/team?err=' + encodeURIComponent('Enter a valid email address.'));
+    }
+    if (password.length < 10) {
+      return res.redirect('/dashboard/team?err=' + encodeURIComponent('Password must be at least 10 characters.'));
+    }
+    const existing = await one(`SELECT id FROM users WHERE email = ?`, [email]);
+    if (existing) {
+      return res.redirect('/dashboard/team?err=' + encodeURIComponent('A user with that email already exists.'));
+    }
+    if (targetTenantId !== req.user.tenantId) {
+      const tenant = await one(`SELECT id FROM tenants WHERE id = ?`, [targetTenantId]);
+      if (!tenant) return res.redirect('/dashboard/team?err=' + encodeURIComponent('Target workspace not found.'));
+    }
+
+    const id = `u_${randomToken(12).replace(/[^a-z0-9]/gi, '').slice(0, 14)}`;
+    await run(
+      `INSERT INTO users (id, tenant_id, email, password_hash, role, is_admin, is_suspended, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+      [id, targetTenantId, email, hashPassword(password), role, isAdminFlag, nowIso()],
+    );
+    await audit(req.user.tenantId, req.user.email, 'user.created', { user_id: id, email, target_tenant_id: targetTenantId, role });
+    return res.redirect('/dashboard/team?ok=' + encodeURIComponent(`User ${email} created.`));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+async function findScopedUser(req, targetId) {
+  const row = await one(`SELECT * FROM users WHERE id = ?`, [targetId]);
+  if (!row) return null;
+  if (!isPlatformAdmin(req) && row.tenant_id !== req.user.tenantId) return null;
+  return row;
+}
+
+dashboardRouter.post('/team/:id/reset-link', async (req, res, next) => {
+  try {
+    const target = await findScopedUser(req, req.params.id);
+    if (!target) return res.redirect('/dashboard/team?err=' + encodeURIComponent('User not found.'));
+    const token = randomToken(32);
+    const resetId = `pr_${randomToken(12).replace(/[^a-z0-9]/gi, '').slice(0, 16)}`;
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    await run(
+      `INSERT INTO password_resets (id, user_id, tenant_id, token_hash, expires_at, used_at, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+      [resetId, target.id, target.tenant_id, sha256Hex(token), expiresAt, req.user.email, nowIso()],
+    );
+    const url = `${config.publicUrl}/reset-password?token=${encodeURIComponent(token)}`;
+    await audit(target.tenant_id, req.user.email, 'user.password_reset_link_created', { user_id: target.id, email: target.email });
+
+    // Best-effort email when Brevo is configured (link is always shown for copying).
+    let emailed = false;
+    try {
+      if (isEmailConfigured()) {
+        const r = await sendEmail({
+          to: target.email,
+          subject: `${APP_NAME} password reset link`,
+          html: `<p>An administrator generated a password reset link for your ${APP_NAME} account.</p><p><a href="${url}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>This link expires in 1 hour. Or copy this URL: ${url}</p>`,
+          text: `Reset your password: ${url} (expires in 1 hour)`,
+        });
+        emailed = Boolean(r?.ok !== false);
+      }
+    } catch {
+      emailed = false;
+    }
+
+    const platformAdmin = isPlatformAdmin(req);
+    const { users, tenants } = await loadTeamData(req.user, platformAdmin);
+    return res.send(
+      teamPage({
+        user: req.user,
+        users,
+        tenants,
+        isPlatformAdmin: platformAdmin,
+        revealReset: { userId: target.id, url, expiresAt },
+        query: { ok: emailed ? 'Reset link generated and emailed (also copyable below).' : 'Reset link generated — copy and send it to the user. Valid for 1 hour.' },
+      }),
+    );
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/team/:id/toggle-suspend', async (req, res, next) => {
+  try {
+    const target = await findScopedUser(req, req.params.id);
+    if (!target) return res.redirect('/dashboard/team?err=' + encodeURIComponent('User not found.'));
+    if (target.id === req.user.userId || target.id === req.user.id) {
+      return res.redirect('/dashboard/team?err=' + encodeURIComponent('You cannot suspend your own account.'));
+    }
+    const nextSuspended = target.is_suspended ? 0 : 1;
+    await run(`UPDATE users SET is_suspended = ?, suspended_at = ? WHERE id = ?`, [nextSuspended, nextSuspended ? nowIso() : null, target.id]);
+    if (nextSuspended) await run(`DELETE FROM auth_sessions WHERE user_id = ?`, [target.id]);
+    await audit(target.tenant_id, req.user.email, nextSuspended ? 'user.suspended' : 'user.activated', { user_id: target.id, email: target.email });
+    return res.redirect('/dashboard/team?ok=' + encodeURIComponent(nextSuspended ? `${target.email} suspended.` : `${target.email} reactivated.`));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/team/:id/force-logout', async (req, res, next) => {
+  try {
+    const target = await findScopedUser(req, req.params.id);
+    if (!target) return res.redirect('/dashboard/team?err=' + encodeURIComponent('User not found.'));
+    await run(`DELETE FROM auth_sessions WHERE user_id = ?`, [target.id]);
+    await audit(target.tenant_id, req.user.email, 'user.force_logout', { user_id: target.id, email: target.email });
+    return res.redirect('/dashboard/team?ok=' + encodeURIComponent(`Signed out all sessions for ${target.email}.`));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/team/:id/delete', async (req, res, next) => {
+  try {
+    const target = await findScopedUser(req, req.params.id);
+    if (!target) return res.redirect('/dashboard/team?err=' + encodeURIComponent('User not found.'));
+    if (target.id === req.user.userId || target.id === req.user.id) {
+      return res.redirect('/dashboard/team?err=' + encodeURIComponent('You cannot delete your own account here.'));
+    }
+    await run(`DELETE FROM auth_sessions WHERE user_id = ?`, [target.id]);
+    await run(`DELETE FROM password_resets WHERE user_id = ?`, [target.id]);
+    await run(`DELETE FROM users WHERE id = ?`, [target.id]);
+    await audit(target.tenant_id, req.user.email, 'user.deleted', { user_id: target.id, email: target.email });
+    return res.redirect('/dashboard/team?ok=' + encodeURIComponent(`Deleted ${target.email}.`));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+/* -------------------------- System logs (SSE) ----------------------------- */
+
+function collectLogItems(user, platformAdmin, limit = 100, afterId = '') {
+  const scope = platformAdmin ? '' : 'AND tenant_id = ?';
+  const scopeArgs = platformAdmin ? [] : [user.tenantId];
+  const lim = Math.min(250, Math.max(1, Number(limit) || 100));
+  return Promise.all([
+    all(
+      `SELECT id, tenant_id, to_phone, type, caller_reference, status, error, created_at, updated_at
+         FROM messages WHERE 1=1 ${scope} ORDER BY updated_at DESC LIMIT ?`,
+      [...scopeArgs, lim],
+    ),
+    all(
+      `SELECT id, tenant_id, event, url, status, attempts, response_code, last_error, created_at, updated_at
+         FROM webhook_deliveries WHERE 1=1 ${scope} ORDER BY updated_at DESC LIMIT ?`,
+      [...scopeArgs, lim],
+    ),
+    all(
+      `SELECT id, tenant_id, action, phone, message_id, created_at
+         FROM button_events WHERE 1=1 ${scope} ORDER BY created_at DESC LIMIT ?`,
+      [...scopeArgs, lim],
+    ),
+    all(
+      `SELECT id, tenant_id, status, from_phone, amount, created_at, updated_at
+         FROM payment_intents WHERE 1=1 ${scope} ORDER BY updated_at DESC LIMIT ?`,
+      [...scopeArgs, lim],
+    ),
+    all(
+      `SELECT id, tenant_id, actor, action, detail, created_at
+         FROM audit_log WHERE 1=1 ${platformAdmin ? '' : 'AND tenant_id = ?'} ORDER BY id DESC LIMIT ?`,
+      [...scopeArgs, lim],
+    ),
+    all(
+      `SELECT id, tenant_id, phone, status, last_error, last_seen_at, created_at
+         FROM wa_sessions WHERE 1=1 ${scope} ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT ?`,
+      [...scopeArgs, lim],
+    ),
+  ]).then(([messages, hooks, buttons, payments, audits, sessions]) => {
+    const items = [];
+    for (const m of messages) {
+      items.push({
+        id: `m_${m.id}_${m.status}`,
+        ts: m.updated_at || m.created_at,
+        kind: 'message',
+        event: `message.${m.type}`,
+        status: m.status,
+        ref: `${m.caller_reference || m.id}`,
+        detail: `${m.to_phone}${m.error ? ' — ' + m.error : ''}`,
+        meta: platformAdmin ? `tenant: ${m.tenant_id} · id: ${m.id}` : `id: ${m.id}`,
+      });
+    }
+    for (const h of hooks) {
+      items.push({
+        id: `wh_${h.id}_${h.status}_${h.attempts}_${h.updated_at || ''}`,
+        ts: h.updated_at || h.created_at,
+        kind: 'webhook',
+        event: `webhook.${h.event}`,
+        status: h.status,
+        ref: h.event,
+        detail: `${h.status === 'skipped' ? 'Stored in key inbox (no push URL)' : h.url || 'No URL'}${h.response_code ? ` · HTTP ${h.response_code}` : ''}${h.last_error ? ` · ${h.last_error}` : ''}`,
+        meta: `attempts: ${h.attempts || 0} · ${h.id}`,
+      });
+    }
+    for (const b of buttons) {
+      items.push({
+        id: `be_${b.id}`,
+        ts: b.created_at,
+        kind: 'button',
+        event: `button.${b.action}`,
+        status: b.action === 'pay' ? 'pay_now_clicked' : b.action,
+        ref: b.action,
+        detail: `Subscriber ${b.phone || '—'} triggered ${b.action} on message ${b.message_id}`,
+        meta: `message_id: ${b.message_id}`,
+      });
+    }
+    for (const p of payments) {
+      items.push({
+        id: `pi_${p.id}_${p.status}`,
+        ts: p.updated_at || p.created_at,
+        kind: 'payment',
+        event: `payment.${p.status}`,
+        status: p.status,
+        ref: String(p.amount ?? ''),
+        detail: `From ${p.from_phone || '—'} · amount ${p.amount ?? '—'}`,
+        meta: `intent: ${p.id}`,
+      });
+    }
+    for (const a of audits) {
+      items.push({
+        id: `au_${a.id}`,
+        ts: a.created_at,
+        kind: 'audit',
+        event: a.action,
+        status: 'logged',
+        ref: a.actor || '',
+        detail: `${a.actor || 'system'}${a.detail && a.detail !== '{}' ? ' · ' + a.detail : ''}`,
+        meta: platformAdmin ? `tenant: ${a.tenant_id || '—'}` : '',
+      });
+    }
+    for (const s of sessions) {
+      items.push({
+        id: `wa_${s.id}_${s.status}`,
+        ts: s.last_seen_at || s.created_at,
+        kind: 'session',
+        event: `session.${s.status}`,
+        status: s.status,
+        ref: s.phone || s.id,
+        detail: `WhatsApp session ${s.phone || s.id} is ${s.status}${s.last_error ? ' · ' + s.last_error : ''}`,
+        meta: `session: ${s.id}`,
+      });
+    }
+    items.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+    let result = items.slice(0, lim);
+    if (afterId) {
+      const idx = result.findIndex((r) => r.id === afterId);
+      if (idx > 0) result = result.slice(0, idx);
+      else if (idx === 0) result = [];
+    }
+    return result;
+  });
+}
+
+dashboardRouter.get('/api/logs', async (req, res, next) => {
+  try {
+    await ensureAdminUserFlag(req);
+    const platformAdmin = isPlatformAdmin(req);
+    const items = await collectLogItems(req.user, platformAdmin, Number(req.query.limit || 100));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, items });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.get('/api/logs/stream', async (req, res) => {
+  await ensureAdminUserFlag(req).catch(() => {});
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  let lastTopId = '';
+  let closed = false;
+  const sendBatch = async () => {
+    if (closed) return;
+    try {
+      const items = await collectLogItems(req.user, isPlatformAdmin(req), 30);
+      if (items.length) {
+        const currentTop = items[0].id;
+        const fresh = lastTopId ? items.filter((i) => {
+          // emit only items newer than the previous top
+          const top = items.find((x) => x.id === lastTopId);
+          return top ? String(i.ts) > String(top.ts) || i.id === lastTopId : true;
+        }) : items.slice(0, 5);
+        lastTopId = currentTop;
+        if (fresh.length) res.write(`data: ${JSON.stringify({ items: fresh })}\n\n`);
+      }
+    } catch (e) {
+      res.write(`event: error\ndata: ${JSON.stringify({ error: e?.message || 'log poll failed' })}\n\n`);
+    }
+  };
+  res.write(`event: ping\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+  sendBatch();
+  const interval = setInterval(sendBatch, 2500);
+  req.on('close', () => {
+    closed = true;
+    clearInterval(interval);
+  });
+});
+
+dashboardRouter.get('/logs', async (req, res, next) => {
+  try {
+    await ensureAdminUserFlag(req);
+    return res.send(logsPage({ user: req.user, isPlatformAdmin: isPlatformAdmin(req), query: req.query }));
+  } catch (error) {
+    return next(error);
+  }
+});
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

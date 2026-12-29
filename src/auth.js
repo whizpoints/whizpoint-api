@@ -55,8 +55,9 @@ export async function getSessionUser(req) {
   if (!token) return null;
   const row = await one(
     `SELECT s.token_hash, s.expires_at, u.id AS user_id, u.tenant_id, u.email, u.role, u.created_at AS user_created_at,
+            u.is_admin, u.is_suspended,
             t.name AS tenant_name, t.business_name, t.support_url, t.channel_url, t.timezone,
-            t.website, t.email AS tenant_email, t.phone AS tenant_phone, t.address, t.accent_color
+            t.website, t.email AS tenant_email, t.phone AS tenant_phone, t.address, t.accent_color, t.slug, t.created_at AS tenant_created_at
        FROM auth_sessions s
        JOIN users u ON u.id = s.user_id
        JOIN tenants t ON t.id = u.tenant_id
@@ -68,12 +69,17 @@ export async function getSessionUser(req) {
     await all(`DELETE FROM auth_sessions WHERE token_hash = ?`, [row.token_hash]);
     return null;
   }
+  if (row.is_suspended) return null;
   return {
+    id: row.user_id,
     userId: row.user_id,
     tenantId: row.tenant_id,
     email: row.email,
     role: row.role,
+    isAdmin: Boolean(row.is_admin),
+    isSuspended: Boolean(row.is_suspended),
     userCreatedAt: row.user_created_at,
+    createdAt: row.user_created_at,
     tenant: {
       id: row.tenant_id,
       name: row.tenant_name,
@@ -86,6 +92,8 @@ export async function getSessionUser(req) {
       phone: row.tenant_phone,
       address: row.address,
       accentColor: row.accent_color,
+      slug: row.slug || '',
+      createdAt: row.tenant_created_at,
     },
   };
 }
