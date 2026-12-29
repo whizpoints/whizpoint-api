@@ -1,7 +1,8 @@
 /**
  * Initialize a full set of test messages for JOSPHAT MBURU across every
- * message type, plus realistic TWOEM/Wispman `custom` templates so you can
- * verify Pay Now, contact-only reminders, receipts and the event inbox.
+ * message type, plus realistic TWOEM/Wispman `custom` templates (Disconnect,
+ * 5-Day Overdue, other amount-bearing notices and contact-only reminders) so
+ * you can verify Pay Now, STK push, receipts and the event inbox.
  *
  * Dry run (prints all payloads, sends nothing):
  *   npm run init:test -- --dry-run
@@ -30,9 +31,15 @@ const amount = '100'; // Small test amount in KES - safe for an STK push test.
 const accountRef = 'TEST990011'; // Synthetic Paybill account: never a real customer.
 const invoiceRef = `TEST-JM-${runId}`;
 
+// Exact TWOEM payable sentence shared by Disconnect, 5-Day Overdue and any
+// other notice that carries `amount {price}`. Whizpoint upgrades all of these
+// to payment-enabled `suspended` messages with STK account `{payment}`.
+const payableNotice = (name, accountRef, amount) =>
+  `Dear  ${name}, your plan has been suspended. Pay now via Paybill 4110925  Ac ${accountRef}   amount ${amount} to keep connected. For support please call 0708 069405.`;
+
 const cases = [
   {
-    label: '1/10 invoice (Pay Now + STK)',
+    label: '1/11 invoice (Pay Now + STK)',
     type: 'invoice',
     data: {
       customer_name: name,
@@ -44,7 +51,7 @@ const cases = [
     },
   },
   {
-    label: '2/10 expiry_reminder (Pay Now + STK)',
+    label: '2/11 expiry_reminder (Pay Now + STK)',
     type: 'expiry_reminder',
     data: {
       customer_name: name,
@@ -56,7 +63,7 @@ const cases = [
     },
   },
   {
-    label: '3/10 suspended (Pay Now + STK)',
+    label: '3/11 suspended (Pay Now + STK)',
     type: 'suspended',
     data: {
       customer_name: name,
@@ -67,7 +74,7 @@ const cases = [
     },
   },
   {
-    label: '4/10 receipt (no Pay Now)',
+    label: '4/11 receipt (no Pay Now)',
     type: 'receipt',
     data: {
       customer_name: name,
@@ -81,7 +88,7 @@ const cases = [
     },
   },
   {
-    label: '5/10 reconnected (no Pay Now)',
+    label: '5/11 reconnected (no Pay Now)',
     type: 'reconnected',
     data: {
       customer_name: name,
@@ -91,7 +98,7 @@ const cases = [
     },
   },
   {
-    label: '6/10 welcome (no Pay Now)',
+    label: '6/11 welcome (no Pay Now)',
     type: 'welcome',
     data: {
       customer_name: name,
@@ -101,32 +108,33 @@ const cases = [
     },
   },
   {
-    label: '7/10 custom (contact-only Support button)',
+    label: '7/11 custom (contact-only Support button)',
     type: 'custom',
     data: {
       text: `Dear ${name}, this is a test support notice. For help please call 0708 069405.`,
     },
   },
   {
-    label: '8/10 TWOEM Disconnect -> auto-upgrades to suspended (Pay Now)',
+    label: '8/11 TWOEM Disconnect -> auto-upgrades to suspended (Pay Now)',
     type: 'custom',
-    data: {
-      text: `Dear  ${name}, your plan has been suspended. Pay now via Paybill 4110925  Ac ${accountRef}   amount ${amount} to keep connected. For support please call 0708 069405.`,
-    },
+    data: { text: payableNotice(name, accountRef, amount) },
   },
   {
-    label: '9/10 TWOEM 2-Day Reminder -> stays custom (contact button only)',
+    label: '9/11 TWOEM 2-Day / 5-Day Reminder -> stays custom (contact button only)',
     type: 'custom',
     data: {
       text: `Dear ${name} your Monthly subscription will expire in 2 days on 2026-12-31 14:56:47 . Pay via Paybill 4110925 Ac ${accountRef} to keep connected. For support please call 0708 069405.`,
     },
   },
   {
-    label: '10/10 TWOEM 5-Day Follow-up -> auto-upgrades to expiry_reminder (Pay Now)',
+    label: '10/11 TWOEM 5-Day Overdue -> auto-upgrades to suspended (Pay Now)',
     type: 'custom',
-    data: {
-      text: `Dear ${name}, your Monthly subscription expires in 5 days. Pay KES ${amount} via Paybill 4110925 Ac ${accountRef}. For support please call 0708 069405.`,
-    },
+    data: { text: payableNotice(name, accountRef, amount) },
+  },
+  {
+    label: '11/11 TWOEM other notice with amount -> auto-upgrades to suspended (Pay Now)',
+    type: 'custom',
+    data: { text: payableNotice(name, accountRef, amount) },
   },
 ];
 

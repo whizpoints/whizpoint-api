@@ -17,7 +17,7 @@ Whizpoint now inspects the rendered `data.text` of `custom` messages. When it co
 - Uses `account_ref` — your per-customer `{payment}` Paybill account, e.g. `17474146` — as the M-Pesa STK `AccountNumber` for reconciliation;
 - Sends the automatic payment receipt and records `pay_now_clicked`, `cancel_clicked`, `delivered`, `payment_succeeded` and `payment_failed` in your API key's permanent event inbox (`GET /api/v1/events?unread=1`).
 
-If no confident amount is found, the message stays plain `custom` text with only the Support/contact button — Whizpoint never guesses an amount or fires a bogus STK push. **5-Day and 2-Day Reminders:** if TWOEM wants those to be contact-only (no invoice/Pay Now), simply **leave `{price}` out of those two templates**. Disconnection, Follow-up and any other notice that includes `{price}` gets Pay Now automatically. For a hard guarantee on a dedicated contact-only API key, set that key's allowed types to `custom` only — the adapter will never upgrade messages sent with it.
+If no confident amount is found, the message stays plain `custom` text with only the Support/contact button — Whizpoint never guesses an amount or fires a bogus STK push. **5-Day and 2-Day Reminders:** if TWOEM wants those to be contact-only (no invoice/Pay Now), simply **leave `{price}` out of those two templates**. Disconnection, 5-Day Overdue and any other notice that includes `amount {price}` gets Pay Now automatically. For a hard guarantee on a dedicated contact-only API key, set that key's allowed types to `custom` only — the adapter will never upgrade messages sent with it.
 
 ### Real example (your disconnection notice)
 
@@ -52,9 +52,15 @@ What Whizpoint derives automatically (no extra fields required from your panel):
 | Whizpoint 5-Day Reminder | **No** | Contact-only `custom` message — Support/contact button, **no Pay Now / no invoice** |
 | Whizpoint 2-Day Reminder | **No** | Contact-only `custom` message — Support/contact button, **no Pay Now / no invoice** |
 | Disconnect / Suspended | **Yes** (`amount {price}`) | Pay Now + Copy PAY text + M-Pesa STK push + receipt + inbox events |
-| 2-Day / 5-Day Follow-up | **Yes** (`{price}`) | Pay Now + Copy PAY text + M-Pesa STK push + receipt + inbox events |
+| 5-Day Overdue | **Yes** (`amount {price}`) | Same sentence as Disconnect → Pay Now + Copy PAY text + M-Pesa STK push + receipt + inbox events |
+| Any other notice with `{price}` | **Yes** (`amount {price}`) | Same sentence → Pay Now + Copy PAY text + M-Pesa STK push + receipt + inbox events |
 
-Use `{price}` (which your Balance Logic already computes from wallet/credit/debt) as the amount due on payable notices — **not `{balance}`**, which is the wallet credit. Tidy the 5-Day Follow-up template, which currently repeats `Pay {price}` and `amount {price}`.
+All amount-bearing notices use the same sentence:
+```text
+Dear  {fullname}, your plan has been suspended. Pay now via Paybill 4110925  Ac {payment}   amount {price} to keep connected. For support please call 0708 069405.
+```
+
+Use `{price}` (which your Balance Logic already computes from wallet/credit/debt) as the amount due — **not `{balance}`**, which is the wallet credit.
 
 ### Optional exact-value passthrough (same `custom` type, no headers)
 
@@ -233,7 +239,7 @@ Please come with answers to these so we can finalise the integration in one pass
 4. **Paybill account (`{payment}`, e.g. `17474146` / `17474263`):** Confirmed per-customer from your samples. Whizpoint now sends `account_ref` (`{payment}`) as the M-Pesa STK `AccountNumber` first, falling back to `invoice_ref` when no `account_ref` is available. Confirm this matches your reconciliation lookup and that Paybill `4110925` is fixed for all customers.
 5. **Fixed details:** Are Paybill `4110925` and support line `0708 069405` the same for every customer, or do they vary by package/branch/tenant?
 6. **Wording:** Agreed — your exact sentence is preserved verbatim via `{{text}}`; Pay Now and Copy PAY text are added as buttons only.
-7. **Message coverage:** Agreed — **5-Day and 2-Day Reminders are contact-only** (Support button, no Pay Now); **Disconnect, 2-Day Follow-up and 5-Day Follow-up** are payable when `{price}` is present.
+7. **Message coverage:** Agreed — **5-Day and 2-Day Reminders are contact-only** (Support button, no Pay Now); **Disconnect, 5-Day Overdue and any other notice with `amount {price}`** use the same payable sentence and get Pay Now + STK push.
 8. **Payment mode:** Confirm you want **Whizpoint's built-in M-Pesa STK push** (no `pay_link`), not a redirect to your own payment URL.
 9. **M-Pesa setup:** Confirm the Paybill shortcode `4110925` and environment (Production/Sandbox) so we can verify Daraja credentials and STK push limits on our side.
 10. **Testing & rollout:** Do you have a test customer number and a small test amount we can use to run an end-to-end STK push, receipt and callback check before switching all expiry notices over?
