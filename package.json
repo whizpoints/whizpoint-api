@@ -14,7 +14,8 @@
     "seed": "node scripts/seed.js",
     "send-test": "node scripts/send-test.js",
     "smoke:webhook": "node scripts/smoke-webhook.js",
-    "test:panel-adapter": "node scripts/test-panel-adapter.js"
+    "test:panel-adapter": "node scripts/test-panel-adapter.js",
+    "init:test": "node scripts/init-test-messages.js"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",
