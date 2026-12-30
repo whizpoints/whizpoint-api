@@ -151,10 +151,12 @@ const NAV = [
   },
 ];
 
-function brandMarkup({ publicBrand = false, showTagline = true } = {}) {
-  return `<a class="brand${publicBrand ? ' brand-public' : ''}" href="/">
-    <span class="brand-mark"><span>W</span></span>
-    <span class="brand-text"><strong>${APP_NAME}</strong>${showTagline ? `<small>${APP_TAGLINE}</small>` : ''}</span>
+function brandMarkup({ publicBrand = false, dark = false, showTagline = true } = {}) {
+  // Full logo (emblem + wordmark) for website header, emails, login and footer.
+  // Use the white-wordmark variant on dark surfaces such as the footer and auth aside.
+  const logo = dark ? '/brand/logo-light.png' : '/brand/logo.png';
+  return `<a class="brand${publicBrand ? ' brand-public' : ''}" href="/" aria-label="${APP_NAME}">
+    <img class="brand-logo" src="${logo}" alt="${APP_NAME}" />
   </a>`;
 }
 
@@ -210,7 +212,7 @@ function publicFooter() {
   return `<footer class="pfooter">
     <div class="pfooter-inner">
       <div class="pfooter-brand">
-        ${brandMarkup({ publicBrand: true })}
+        ${brandMarkup({ publicBrand: true, dark: true })}
         <p>API-first WhatsApp messaging for invoices, receipts, reminders and service notices. Built for billing platforms and customer portals.</p>
       </div>
       <div class="pfooter-cols">
@@ -403,6 +405,9 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f2557" />
+  <link rel="icon" href="/brand/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="/brand/emblem-32.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/brand/emblem-180.png" sizes="180x180" />
   <title>${escapeHtml(title)} · ${APP_NAME}</title>
   <style>${CSS}</style>
 </head>
@@ -421,6 +426,9 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f2557" />
+  <link rel="icon" href="/brand/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="/brand/emblem-32.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/brand/emblem-180.png" sizes="180x180" />
   <title>${escapeHtml(title)} · ${APP_NAME}</title>
   <style>${CSS}</style>
 </head>
@@ -488,6 +496,9 @@ export function authLayout({ title, body, eyebrow = 'Secure console' }) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f2557" />
+  <link rel="icon" href="/brand/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="/brand/emblem-32.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/brand/emblem-180.png" sizes="180x180" />
   <title>${escapeHtml(title)} · ${APP_NAME}</title>
   <style>${CSS}</style>
 </head>
@@ -495,7 +506,7 @@ export function authLayout({ title, body, eyebrow = 'Secure console' }) {
   <div class="auth-shell">
     <aside class="auth-aside">
       <div class="auth-aside-top">
-        ${brandMarkup({ publicBrand: true })}
+        ${brandMarkup({ publicBrand: true, dark: true })}
         <span class="pill pill-light">${escapeHtml(eyebrow)}</span>
       </div>
       <div class="auth-aside-copy">
@@ -580,12 +591,12 @@ svg{display:block}
 :focus-visible{outline:3px solid rgba(29,78,216,.35);outline-offset:2px}
 
 /* ---------------------------- Brand ---------------------------- */
-.brand{display:flex;gap:11px;align-items:center;color:var(--ink);padding:4px 6px;border-radius:14px}
-.brand:hover{text-decoration:none}
-.brand-mark{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;font-family:var(--font-display);font-weight:800;font-size:19px;color:#fff;background:linear-gradient(135deg,var(--blue) 0%,#3b82f6 52%,var(--gold) 120%);box-shadow:0 10px 22px -12px rgba(29,78,216,.75);position:relative;overflow:hidden;flex:none}
-.brand-mark::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,rgba(255,255,255,.28),transparent 55%);pointer-events:none}
-.brand-text strong{display:block;font-family:var(--font-display);font-size:17px;letter-spacing:-.02em}
-.brand-text small{display:block;color:var(--dim);font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+.brand{display:flex;align-items:center;color:var(--ink);padding:4px 6px;border-radius:14px}
+.brand:hover{text-decoration:none;opacity:.92}
+.brand-logo{height:44px;width:auto;max-width:100%;object-fit:contain;flex:none}
+.pfooter-brand .brand-logo,.auth-aside .brand-logo{height:48px}
+.pnav .brand-logo{height:40px}
+.auth-mobile-brand .brand-logo{height:36px}
 .grad-text{background:linear-gradient(100deg,var(--blue) 10%,#3b82f6 48%,var(--gold) 96%);-webkit-background-clip:text;background-clip:text;color:transparent}
 
 /* ---------------------------- Shell ---------------------------- */
@@ -1016,9 +1027,7 @@ details[open] summary{margin-bottom:12px}
   .app-main{width:100%}
   .mobile-bar{display:flex;align-items:center;gap:12px;padding:12px 18px;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30}
   .mobile-bar .brand{flex:1;padding:0}
-  .mobile-bar .brand-mark{width:34px;height:34px;border-radius:11px;font-size:16px}
-  .mobile-bar .brand-text strong{font-size:15px}
-  .mobile-bar .brand-text small{font-size:9px}
+  .mobile-bar .brand-logo{height:34px}
   .topbar{position:static;padding:20px 18px 14px;backdrop-filter:none;background:transparent;align-items:flex-start;flex-direction:column;gap:14px}
   .topbar-actions{width:100%}
   .topbar-actions .btn{flex:1}

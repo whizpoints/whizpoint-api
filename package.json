@@ -17,6 +17,8 @@
     "test:panel-adapter": "node scripts/test-panel-adapter.js",
     "test:tickets": "node scripts/test-tickets.js",
     "test:access": "node scripts/test-access.js",
+    "test:brand": "node scripts/test-brand.js",
+    "brand:build": "node scripts/build-brand-assets.js",
     "init:test": "node scripts/init-test-messages.js"
   },
   "dependencies": {

@@ -53,8 +53,8 @@ function emailShell({ title, tone = '#1d4ed8', preheader = '', bodyHtml, actionL
           <table role="presentation" width="560" cellspacing="0" cellpadding="0" style="max-width:560px;width:100%;background:#ffffff;border:1px solid #e4e7ec;border-radius:12px;overflow:hidden">
             <tr>
               <td style="background:${tone};padding:18px 24px;color:#ffffff">
-                <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.85">${escapeHtml(APP_NAME)}</div>
-                <div style="font-size:20px;font-weight:700;margin-top:4px">${escapeHtml(title)}</div>
+                <img src="${escapeHtml(config.publicUrl)}/brand/logo-light.png" alt="${escapeHtml(APP_NAME)}" width="144" height="48" style="display:block;height:44px;width:auto;max-width:100%;border:0" />
+                <div style="font-size:20px;font-weight:700;margin-top:12px">${escapeHtml(title)}</div>
               </td>
             </tr>
             <tr>

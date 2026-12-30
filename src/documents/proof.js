@@ -1,8 +1,19 @@
+import fs from 'node:fs';
 import { formatAmount } from '../messages/render.js';
 
 const WIDTH = 1080;
 const HEIGHT = 1440;
 const PAD = 88;
+
+// WhatsApp document/template branding uses the W emblem only (not the wordmark).
+let EMBLEM_URI;
+function emblemUri() {
+  if (!EMBLEM_URI) {
+    const file = new URL('../../public/brand/emblem-64.png', import.meta.url);
+    EMBLEM_URI = `data:image/png;base64,${fs.readFileSync(file).toString('base64')}`;
+  }
+  return EMBLEM_URI;
+}
 
 const TITLES = {
   invoice: 'INVOICE',
@@ -266,8 +277,9 @@ function cardSvg({ tenant, type, data }) {
     ${contacts ? `<text x="${PAD}" y="186" font-size="19" fill="#dbe7ff">${xml(wrap(contacts, 52, 1)[0] || contacts)}</text>` : ''}
     ${clean(tenant?.address) ? `<text x="${PAD}" y="216" font-size="17" fill="#c6d8f7">${xml(wrap(tenant.address, 60, 1)[0] || tenant.address)}</text>` : ''}
 
-    <rect x="${WIDTH - PAD - 206}" y="94" width="206" height="46" rx="23" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.18"/>
-    <text x="${WIDTH - PAD - 103}" y="123" font-size="16" font-weight="700" letter-spacing="1.6" fill="#ffffff" text-anchor="middle">${xml(TITLES[type] || 'DOCUMENT')}</text>
+    <image x="${WIDTH - PAD - 84}" y="76" width="84" height="84" href="${emblemUri()}" preserveAspectRatio="xMidYMid meet"/>
+    <rect x="${WIDTH - PAD - 206}" y="186" width="206" height="46" rx="23" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.18"/>
+    <text x="${WIDTH - PAD - 103}" y="215" font-size="16" font-weight="700" letter-spacing="1.6" fill="#ffffff" text-anchor="middle">${xml(TITLES[type] || 'DOCUMENT')}</text>
 
     <text x="${PAD}" y="292" font-size="15" font-weight="700" letter-spacing="3" fill="#cfe0ff">${xml(amountLabel(type))}</text>
     <text x="${PAD}" y="356" font-size="56" font-weight="700" fill="#ffffff">${xml(heroValue(type, data))}</text>
