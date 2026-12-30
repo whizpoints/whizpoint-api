@@ -124,7 +124,7 @@ const NAV = [
     label: 'Workspace',
     items: [
       { href: '/dashboard', label: 'Overview', key: 'overview', icon: 'overview' },
-      { href: '/dashboard/session', label: 'WhatsApp Session', key: 'session', icon: 'session' },
+      { href: '/dashboard/session', label: 'WhatsApp Management', key: 'session', icon: 'session' },
       { href: '/dashboard/test', label: 'Test Sender', key: 'test', icon: 'test' },
       { href: '/dashboard/messages', label: 'Delivery Reports', key: 'messages', icon: 'messages' },
       { href: '/dashboard/customers', label: 'Customers', key: 'customers', icon: 'users' },

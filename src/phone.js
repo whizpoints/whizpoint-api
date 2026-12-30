@@ -45,6 +45,16 @@ export function toJid(phone) {
   return `${phone}@s.whatsapp.net`;
 }
 
+export function isGroupJid(jid) {
+  return typeof jid === 'string' && /^\d+(?:-\d+)?@g\.us$/.test(jid.trim());
+}
+
+/** Accepts a phone number or an existing @g.us group JID. */
+export function toTargetJid(target) {
+  const value = String(target || '').trim();
+  return isGroupJid(value) ? value : toJid(value);
+}
+
 export function phoneFromJid(jid) {
   if (!jid) return null;
   const user = String(jid).split('@')[0].split(':')[0];

@@ -2,7 +2,7 @@ import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion } f
 import pino from 'pino';
 import { config } from '../config.js';
 import { all, one, run, nowIso, logSessionEvent } from '../db.js';
-import { phoneFromJid, toJid } from '../phone.js';
+import { phoneFromJid, toTargetJid } from '../phone.js';
 import { createAuthState } from './authState.js';
 import {
   acquireLease,
@@ -371,6 +371,10 @@ class WhatsAppManager {
         event: 'recovered',
       }).catch(() => {});
       console.log(`[wa] ${entry.id} online as ${phone}`);
+      // Keep the WhatsApp Management group picker warm on every connection.
+      this.fetchGroups(entry.id).catch((error) => {
+        console.warn(`[wa] group sync failed for ${entry.id}:`, error.message);
+      });
       return;
     }
 
@@ -526,12 +530,38 @@ class WhatsAppManager {
   }
 
   /**
+   * Pulls every WhatsApp group this linked number participates in and caches
+   * the list in `wa_groups` so the dashboard can show a dropdown without
+   * holding a live socket open.
+   */
+  async fetchGroups(sessionId) {
+    const entry = this.onlineEntry(sessionId);
+    const groups = await entry.sock.groupFetchAllParticipating();
+    const rows = Object.entries(groups || {}).map(([jid, meta]) => ({
+      jid,
+      subject: String(meta?.subject || jid.split('@')[0]),
+      participant_count: Array.isArray(meta?.participants) ? meta.participants.length : 0,
+    }));
+    const stamp = nowIso();
+    await run(`DELETE FROM wa_groups WHERE session_id = ?`, [sessionId]);
+    for (const row of rows) {
+      await run(
+        `INSERT OR REPLACE INTO wa_groups (session_id, jid, subject, participant_count, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [sessionId, row.jid, row.subject, row.participant_count, stamp],
+      );
+    }
+    console.log(`[wa] ${sessionId} synced ${rows.length} group(s)`);
+    return rows;
+  }
+
+  /**
    * Plain text. Used for button-free notices and for the rare message whose
    * full text exceeds WhatsApp's 1024-character interactive body limit.
    */
   async sendText(sessionId, phone, text) {
     const entry = this.onlineEntry(sessionId);
-    const sent = await entry.sock.sendMessage(toJid(phone), { text: String(text || '') });
+    const sent = await entry.sock.sendMessage(toTargetJid(phone), { text: String(text || '') });
     return sent?.key?.id || null;
   }
 
@@ -571,7 +601,7 @@ class WhatsAppManager {
     };
     if (image?.buffer) interactive.header = { image: image.buffer };
 
-    const sent = await entry.sock.sendMessage(toJid(phone), { interactive });
+    const sent = await entry.sock.sendMessage(toTargetJid(phone), { interactive });
     console.log(`[wa] ${sessionId} interactive message accepted as ${sent?.key?.id || 'unknown'}`);
     return sent?.key?.id || null;
   }
@@ -631,7 +661,7 @@ class WhatsAppManager {
       caption: document.caption || undefined,
     };
     if (document.thumbnail) content.jpegThumbnail = document.thumbnail;
-    const sent = await entry.sock.sendMessage(toJid(phone), content);
+    const sent = await entry.sock.sendMessage(toTargetJid(phone), content);
     return sent?.key?.id || null;
   }
 
@@ -642,7 +672,7 @@ class WhatsAppManager {
       error.code = 'SESSION_OFFLINE';
       throw error;
     }
-    const sent = await entry.sock.sendMessage(toJid(phone), {
+    const sent = await entry.sock.sendMessage(toTargetJid(phone), {
       image: image.buffer,
       caption: image.caption || undefined,
       mimetype: image.mimetype || 'image/jpeg',

@@ -32,6 +32,7 @@ import { startDispatcher, stopDispatcher } from './src/messages/dispatcher.js';
 import { startWebhookWorker, stopWebhookWorker } from './src/webhooks.js';
 import { startLinkerCleanup } from './src/wa/linker.js';
 import { sendTicketNotificationEmail, sendEmail, isEmailConfigured } from './src/email.js';
+import { notifyGroupNewTicket } from './src/tickets/notify.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -218,11 +219,11 @@ export function buildApp() {
         ],
       );
       const ticketRef = `TKT-${id.slice(0, 8).toUpperCase()}`;
-      sendTicketNotificationEmail({
-        tenant,
-        ticket: { ...values, customer_phone: phone, category },
-        ticketRef,
-      }).catch(() => {});
+      const ticket = { id, ...values, customer_phone: phone, category, created_at: nowIso() };
+      sendTicketNotificationEmail({ tenant, ticket, ticketRef }).catch(() => {});
+      notifyGroupNewTicket({ tenant, ticket }).catch((error) => {
+        console.warn('[tickets] group notification failed:', error.message);
+      });
       return res.redirect(`/support/${encodeURIComponent(req.params.slug)}?sent=${encodeURIComponent(ticketRef)}`);
     }),
   );

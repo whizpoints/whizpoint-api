@@ -249,6 +249,16 @@ const SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_tickets_tenant_status ON tickets(tenant_id, status, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_tickets_tenant_assignee ON tickets(tenant_id, assigned_user_id)`,
+  // WhatsApp groups the tenant's linked number participates in, pulled from
+  // Baileys groupFetchAllParticipating and shown in WhatsApp Management.
+  `CREATE TABLE IF NOT EXISTS wa_groups (
+    session_id TEXT NOT NULL,
+    jid TEXT NOT NULL,
+    subject TEXT,
+    participant_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, jid)
+  )`,
 ];
 
 // Columns added after the original schema shipped. libSQL does not support
@@ -260,12 +270,29 @@ const TENANT_COLUMNS = [
   ['address', 'TEXT'],
   ['accent_color', "TEXT DEFAULT '#1d4ed8'"],
   ['slug', 'TEXT'],
+  ['support_group_jid', 'TEXT'],
+  ['support_group_name', 'TEXT'],
+  ['support_group_session_id', 'TEXT'],
+  ['group_ticket_notify', 'INTEGER NOT NULL DEFAULT 1'],
+  ['group_assign_notify', 'INTEGER NOT NULL DEFAULT 1'],
+  ['ticket_reveal_technician', 'INTEGER NOT NULL DEFAULT 1'],
 ];
 
 const USER_COLUMNS = [
   ['is_admin', 'INTEGER NOT NULL DEFAULT 0'],
   ['is_suspended', 'INTEGER NOT NULL DEFAULT 0'],
   ['suspended_at', 'TEXT'],
+  ['is_technician', 'INTEGER NOT NULL DEFAULT 0'],
+  ['full_name', 'TEXT'],
+];
+
+// Ticket SLA / assignment notifications.
+const TICKET_COLUMNS = [
+  ['assigned_at', 'TEXT'],
+  ['sla_due_at', 'TEXT'],
+  ['sla_minutes', 'INTEGER'],
+  ['assigned_by', 'TEXT'],
+  ['assign_notified_at', 'TEXT'],
 ];
 
 // Payment settings columns added after the first release. Buy Goods (Till)
@@ -312,6 +339,10 @@ export async function initDb() {
   for (const [column, definition] of WEBHOOK_DELIVERY_COLUMNS) {
     await ensureColumn('webhook_deliveries', column, definition);
   }
+  for (const [column, definition] of TICKET_COLUMNS) {
+    await ensureColumn('tickets', column, definition);
+  }
+  await client.execute(`CREATE INDEX IF NOT EXISTS idx_tickets_tenant_sla ON tickets(tenant_id, sla_due_at)`);
   // Bootstrap platform admin(s): configured ADMIN_EMAILS always get admin,
   // and if no admin exists yet, promote the earliest registered user so the
   // system owner is never locked out of user management.

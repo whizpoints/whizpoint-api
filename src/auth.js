@@ -57,7 +57,8 @@ export async function getSessionUser(req) {
     `SELECT s.token_hash, s.expires_at, u.id AS user_id, u.tenant_id, u.email, u.role, u.created_at AS user_created_at,
             u.is_admin, u.is_suspended,
             t.name AS tenant_name, t.business_name, t.support_url, t.channel_url, t.timezone,
-            t.website, t.email AS tenant_email, t.phone AS tenant_phone, t.address, t.accent_color, t.slug, t.created_at AS tenant_created_at
+            t.website, t.email AS tenant_email, t.phone AS tenant_phone, t.address, t.accent_color, t.slug,
+            t.support_group_jid, t.support_group_name, t.support_group_session_id, t.created_at AS tenant_created_at
        FROM auth_sessions s
        JOIN users u ON u.id = s.user_id
        JOIN tenants t ON t.id = u.tenant_id
@@ -93,6 +94,9 @@ export async function getSessionUser(req) {
       address: row.address,
       accentColor: row.accent_color,
       slug: row.slug || '',
+      supportGroupJid: row.support_group_jid || '',
+      supportGroupName: row.support_group_name || '',
+      supportGroupSessionId: row.support_group_session_id || '',
       createdAt: row.tenant_created_at,
     },
   };

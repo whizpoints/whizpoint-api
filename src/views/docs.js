@@ -313,6 +313,8 @@ GET ${origin}/health`;
         <a class="btn btn-ghost btn-sm" href="#webhooks">6. Webhooks</a>
         <a class="btn btn-ghost btn-sm" href="#endpoints">7. Other endpoints</a>
         <a class="btn btn-ghost btn-sm" href="#errors">8. Errors</a>
+        <a class="btn btn-ghost btn-sm" href="#golive">9. Go-live</a>
+        <a class="btn btn-ghost btn-sm" href="#support-groups">10. Support groups</a>
       </div>
     </div>
 
@@ -510,13 +512,26 @@ curl -X POST -H "X-API-Key: YOUR_API_KEY" -H "Content-Type: application/json" \\
       '9. Go-live checklist & support',
       'Complete these steps before enabling WhatsApp messages in production.',
       `<ol style="margin:0;padding-left:20px;line-height:1.9">
-        <li>Confirm the sending WhatsApp number is <strong>online</strong> in <a href="/dashboard/session">Dashboard → WhatsApp Session</a>.</li>
+        <li>Confirm the sending WhatsApp number is <strong>online</strong> in <a href="/dashboard/session">Dashboard → WhatsApp Management</a>.</li>
         <li>Create an API key bound to that session with a webhook URL and webhook secret in <a href="/dashboard/api-keys">Dashboard → API Keys</a>.</li>
         <li>Send each enabled message type to the test number <span class="mono">${escapeHtml(test)}</span> and check the rendering on the phone.</li>
         <li>Verify webhook events arrive and that your server validates <span class="mono">X-Whizpoint-Signature</span> using <span class="mono">X-Whizpoint-Secret</span>.</li>
         <li>Store the API key and webhook secret in your ISP panel's environment/secrets manager, then enable production traffic.</li>
       </ol>
       <div class="alert alert-info" style="margin-top:14px;margin-bottom:0">Need help or a new key? Contact Whizpoint support: <a href="${escapeHtml(supportUrl)}">${escapeHtml(supportUrl)}</a> or email <span class="mono">support@whizpoint.app</span>.</div>`,
+    )}
+
+    ${section(
+      'support-groups',
+      '10. Support tickets & WhatsApp group',
+      'Automatically post new customer tickets to your team WhatsApp group and notify customers when a technician is assigned.',
+      `<ol style="margin:0;padding-left:20px;line-height:1.9">
+        <li>In <a href="/dashboard/session">Dashboard → WhatsApp Management</a>, click <strong>Pull groups</strong> to list every group your linked WhatsApp number belongs to, then select your support group and save.</li>
+        <li>Register technicians in <a href="/dashboard/team">Dashboard → Team &amp; Users</a> using <strong>Register as technician</strong> (or tick <em>Register as technician</em> when creating a user). Add their full name so customers see it.</li>
+        <li>When a customer submits a ticket on your public support page, the group receives a short summary with the sender, ticket reference, and <strong>View Ticket</strong>, <strong>Assign Technician</strong> and <strong>Copy Phone</strong> actions.</li>
+        <li>In <a href="/dashboard/tickets">Dashboard → Support Tickets</a>, open the ticket, choose a technician and a response duration, then save. The customer gets a WhatsApp confirmation (with technician name by default) and the group gets the assignee, who assigned it, and the due time.</li>
+      </ol>
+      <p class="muted" style="margin:12px 0 0;font-size:13px">Group posting is optional and can be toggled off per notification type on the WhatsApp Management page. If WhatsApp rejects buttons in a group, the same summary and links are delivered as plain text.</p>`,
     )}
   `;
 

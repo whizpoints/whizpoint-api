@@ -8,7 +8,14 @@ import { manager } from '../wa/manager.js';
 import { createOutboundMessage, resendMessage } from '../messages/service.js';
 import { MESSAGE_TYPE_KEYS, isMessageType, validateMessageInput } from '../messages/types.js';
 import { renderMessage, supportPageUrl, supportSlug } from '../messages/render.js';
-import { normalizePhone } from '../phone.js';
+import { isGroupJid, normalizePhone } from '../phone.js';
+import {
+  SLA_OPTIONS,
+  formatWhen,
+  formatDuration,
+  technicianName,
+  notifyTicketAssigned,
+} from '../tickets/notify.js';
 import { isEmailConfigured, sendTestEmail, sendEmail } from '../email.js';
 import {
   overviewPage,
@@ -49,7 +56,8 @@ async function loadTeamData(user, platformAdmin) {
   const scopeArgs = platformAdmin ? [] : [user.tenantId];
   const [users, tenants] = await Promise.all([
     all(
-      `SELECT u.id, u.tenant_id, u.email, u.role, u.is_admin, u.is_suspended, u.created_at, u.last_login_at,
+      `SELECT u.id, u.tenant_id, u.email, u.full_name, u.role, u.is_admin, u.is_suspended,
+              u.is_technician, u.created_at, u.last_login_at,
               t.name AS tenant_name
          FROM users u
          LEFT JOIN tenants t ON t.id = u.tenant_id
@@ -80,6 +88,8 @@ dashboardRouter.post('/team/create', async (req, res, next) => {
     const password = String(req.body.password || '');
     const rawRole = String(req.body.role || 'member').trim().toLowerCase();
     const role = ['owner', 'staff', 'member'].includes(rawRole) ? rawRole : 'member';
+    const fullName = String(req.body.full_name || '').trim().slice(0, 120);
+    const isTechnician = req.body.is_technician ? 1 : 0;
     const isAdminFlag = platformAdmin && req.body.is_admin ? 1 : 0;
     const targetTenantId = platformAdmin && req.body.tenant_id ? String(req.body.tenant_id).trim() : req.user.tenantId;
 
@@ -100,11 +110,13 @@ dashboardRouter.post('/team/create', async (req, res, next) => {
 
     const id = `u_${randomToken(12).replace(/[^a-z0-9]/gi, '').slice(0, 14)}`;
     await run(
-      `INSERT INTO users (id, tenant_id, email, password_hash, role, is_admin, is_suspended, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-      [id, targetTenantId, email, hashPassword(password), role, isAdminFlag, nowIso()],
+      `INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, is_admin, is_suspended, is_technician, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      [id, targetTenantId, email, fullName || null, hashPassword(password), role, isAdminFlag, isTechnician, nowIso()],
     );
-    await audit(req.user.tenantId, req.user.email, 'user.created', { user_id: id, email, target_tenant_id: targetTenantId, role });
+    await audit(req.user.tenantId, req.user.email, 'user.created', {
+      user_id: id, email, target_tenant_id: targetTenantId, role, is_technician: isTechnician,
+    });
     return res.redirect('/dashboard/team?ok=' + encodeURIComponent(`User ${email} created.`));
   } catch (error) {
     return next(error);
@@ -178,6 +190,24 @@ dashboardRouter.post('/team/:id/toggle-suspend', async (req, res, next) => {
     if (nextSuspended) await run(`DELETE FROM auth_sessions WHERE user_id = ?`, [target.id]);
     await audit(target.tenant_id, req.user.email, nextSuspended ? 'user.suspended' : 'user.activated', { user_id: target.id, email: target.email });
     return res.redirect('/dashboard/team?ok=' + encodeURIComponent(nextSuspended ? `${target.email} suspended.` : `${target.email} reactivated.`));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/team/:id/toggle-technician', async (req, res, next) => {
+  try {
+    const target = await findScopedUser(req, req.params.id);
+    if (!target) return res.redirect('/dashboard/team?err=' + encodeURIComponent('User not found.'));
+    const nextFlag = target.is_technician ? 0 : 1;
+    await run(`UPDATE users SET is_technician = ? WHERE id = ?`, [nextFlag, target.id]);
+    await audit(target.tenant_id, req.user.email, nextFlag ? 'user.technician_added' : 'user.technician_removed', {
+      user_id: target.id,
+      email: target.email,
+    });
+    return res.redirect(
+      '/dashboard/team?ok=' + encodeURIComponent(nextFlag ? `${target.email} can now be assigned tickets.` : `${target.email} removed from technicians.`),
+    );
   } catch (error) {
     return next(error);
   }
@@ -535,14 +565,109 @@ dashboardRouter.get('/session', async (req, res, next) => {
   try {
     const sessions = await loadSessions(req.user.tenantId);
     const events = await loadEvents(sessions.map((s) => s.id));
+    const ids = sessions.map((s) => s.id);
+    const groups = ids.length
+      ? await all(
+          `SELECT session_id, jid, subject, participant_count, updated_at
+             FROM wa_groups WHERE session_id IN (${ids.map(() => '?').join(',')})
+            ORDER BY subject ASC`,
+          ids,
+        )
+      : [];
+    const groupSettings = await one(
+      `SELECT support_group_jid, support_group_name, support_group_session_id,
+              group_ticket_notify, group_assign_notify, ticket_reveal_technician
+         FROM tenants WHERE id = ?`,
+      [req.user.tenantId],
+    );
     return res.send(
       sessionPage({
         user: req.user,
         sessions,
         events,
+        groups,
+        groupSettings: groupSettings || {},
         query: req.query,
         workerEnabled: config.workerEnabled,
       }),
+    );
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/session/groups/refresh', async (req, res, next) => {
+  try {
+    const sessions = await loadSessions(req.user.tenantId);
+    const preferred = String(req.body.session_id || req.user.tenant?.supportGroupSessionId || '');
+    const online = [
+      ...sessions.filter((s) => s.id === preferred),
+      ...sessions.filter((s) => s.id !== preferred),
+    ].find((s) => manager.statusOf(s.id) === 'online');
+    if (!online) {
+      return res.redirect('/dashboard/session?err=' + encodeURIComponent('Connect your WhatsApp number first, then pull groups.'));
+    }
+    const rows = await manager.fetchGroups(online.id);
+    await audit(req.user.tenantId, req.user.email, 'session.groups_refresh', {
+      session_id: online.id,
+      count: rows.length,
+    });
+    return res.redirect(
+      '/dashboard/session?ok=' + encodeURIComponent(`Pulled ${rows.length} WhatsApp group(s) from ${online.phone || 'your number'}.`),
+    );
+  } catch (error) {
+    return res.redirect('/dashboard/session?err=' + encodeURIComponent(error.message));
+  }
+});
+
+dashboardRouter.post('/session/group/select', async (req, res, next) => {
+  try {
+    const sessionId = String(req.body.session_id || '').trim();
+    const groupJid = req.body.clear ? '' : String(req.body.group_jid || '').trim();
+    const session = await one(`SELECT id FROM wa_sessions WHERE id = ? AND tenant_id = ?`, [
+      sessionId,
+      req.user.tenantId,
+    ]);
+    if (!session) {
+      return res.redirect('/dashboard/session?err=' + encodeURIComponent('Select one of your linked WhatsApp numbers first.'));
+    }
+    let groupName = null;
+    if (groupJid) {
+      if (!isGroupJid(groupJid)) {
+        return res.redirect('/dashboard/session?err=' + encodeURIComponent('That is not a valid WhatsApp group.'));
+      }
+      const cached = await one(`SELECT subject FROM wa_groups WHERE session_id = ? AND jid = ?`, [
+        sessionId,
+        groupJid,
+      ]);
+      if (!cached) {
+        return res.redirect('/dashboard/session?err=' + encodeURIComponent('Pull groups first, then pick the group from the list.'));
+      }
+      groupName = cached.subject;
+    }
+    await run(
+      `UPDATE tenants
+          SET support_group_jid = ?, support_group_name = ?, support_group_session_id = ?,
+              group_ticket_notify = ?, group_assign_notify = ?, ticket_reveal_technician = ?
+        WHERE id = ?`,
+      [
+        groupJid || null,
+        groupName,
+        groupJid ? sessionId : null,
+        req.body.group_ticket_notify ? 1 : 0,
+        req.body.group_assign_notify ? 1 : 0,
+        req.body.ticket_reveal_technician ? 1 : 0,
+        req.user.tenantId,
+      ],
+    );
+    await audit(req.user.tenantId, req.user.email, 'session.group_select', {
+      session_id: sessionId,
+      group_jid: groupJid || null,
+      group_name: groupName,
+    });
+    return res.redirect(
+      '/dashboard/session?ok=' +
+        encodeURIComponent(groupName ? `Support tickets will be posted to “${groupName}”.` : 'Support group notifications disabled.'),
     );
   } catch (error) {
     return next(error);
@@ -1814,9 +1939,18 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
       status: String(req.query.status || '').trim(),
       priority: String(req.query.priority || '').trim(),
       assignee: String(req.query.assignee || '').trim(),
+      ref: String(req.query.ref || '').trim(),
+      assign: req.query.assign === '1',
     };
     const clauses = ['t.tenant_id = ?'];
     const args = [req.user.tenantId];
+    if (filters.ref) {
+      const match = /^TKT-([A-Za-z0-9]{8})$/i.exec(filters.ref);
+      if (match) {
+        clauses.push('t.id LIKE ?');
+        args.push(`${match[1].toLowerCase()}%`);
+      }
+    }
     if (['new', 'open', 'in_progress', 'resolved', 'closed'].includes(filters.status)) {
       clauses.push('t.status = ?');
       args.push(filters.status);
@@ -1839,9 +1973,23 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
       args,
     );
     const staff = await all(
-      `SELECT id, email, role FROM users WHERE tenant_id = ? ORDER BY email ASC`,
+      `SELECT id, email FROM users WHERE tenant_id = ? ORDER BY email ASC`,
       [req.user.tenantId],
     );
+    let technicians = await all(
+      `SELECT id, email, full_name, role, is_technician FROM users
+        WHERE tenant_id = ? AND is_suspended = 0 AND is_technician = 1
+        ORDER BY full_name ASC, email ASC`,
+      [req.user.tenantId],
+    );
+    if (!technicians.length) {
+      technicians = await all(
+        `SELECT id, email, full_name, role, is_technician FROM users
+          WHERE tenant_id = ? AND is_suspended = 0 AND role IN ('owner','staff')
+          ORDER BY email ASC`,
+        [req.user.tenantId],
+      );
+    }
     const count = async (sql) => Number((await one(sql, [req.user.tenantId]))?.c || 0);
     const stats = {
       total: await count(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ?`),
@@ -1861,6 +2009,7 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
         user: req.user,
         rows: rows.slice(0, limit),
         staff,
+        technicians,
         filters,
         stats,
         query: req.query,
@@ -1888,15 +2037,61 @@ dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
     if (!requested) {
       assignee = null;
     } else {
-      const owner = await one(`SELECT id FROM users WHERE id = ? AND tenant_id = ?`, [requested, req.user.tenantId]);
-      if (owner) assignee = owner.id;
+      const tech = await one(
+        `SELECT id FROM users WHERE id = ? AND tenant_id = ? AND is_suspended = 0`,
+        [requested, req.user.tenantId],
+      );
+      if (tech) assignee = tech.id;
     }
+    const wantedSla = Number(req.body.sla_minutes);
+    const slaMinutes = SLA_OPTIONS.some((option) => option.minutes === wantedSla) ? wantedSla : 60;
+    const assignedAt = assignee ? nowIso() : null;
+    const dueAt = assignee ? new Date(Date.now() + slaMinutes * 60 * 1000).toISOString() : null;
+    const isNewAssignment = Boolean(assignee && assignee !== ticket.assigned_user_id);
+
     await run(
-      `UPDATE tickets SET status = ?, priority = ?, assigned_user_id = ?, updated_at = ? WHERE id = ?`,
-      [status, priority, assignee, nowIso(), ticket.id],
+      `UPDATE tickets
+          SET status = ?, priority = ?, assigned_user_id = ?,
+              assigned_at = ?, sla_minutes = ?, sla_due_at = ?, assigned_by = ?,
+              assign_notified_at = ?, updated_at = ?
+        WHERE id = ?`,
+      [
+        status,
+        priority,
+        assignee,
+        assignedAt,
+        assignee ? slaMinutes : null,
+        dueAt,
+        assignee ? req.user.email : null,
+        isNewAssignment ? nowIso() : ticket.assign_notified_at,
+        nowIso(),
+        ticket.id,
+      ],
     );
-    await audit(req.user.tenantId, req.user.email, 'ticket.update', { id: ticket.id, status, priority, assignee: assignee || null });
-    return res.redirect('/dashboard/tickets?ok=' + encodeURIComponent('Ticket updated.'));
+    await audit(req.user.tenantId, req.user.email, 'ticket.update', {
+      id: ticket.id, status, priority, assignee: assignee || null, sla_minutes: assignee ? slaMinutes : null,
+    });
+
+    if (isNewAssignment) {
+      const [tenant, assigneeRow] = await Promise.all([
+        one(`SELECT * FROM tenants WHERE id = ?`, [req.user.tenantId]),
+        one(`SELECT id, email, full_name FROM users WHERE id = ?`, [assignee]),
+      ]);
+      await notifyTicketAssigned({
+        tenant,
+        ticket: { ...ticket, status, assigned_user_id: assignee },
+        assignee: assigneeRow,
+        actor: req.user.email,
+        slaMinutes,
+        dueAt,
+      }).catch((error) => {
+        console.warn('[tickets] assignment notification failed:', error.message);
+      });
+    }
+    return res.redirect(
+      '/dashboard/tickets?ok=' +
+        encodeURIComponent(isNewAssignment ? 'Ticket assigned; customer and group notified on WhatsApp.' : 'Ticket updated.'),
+    );
   } catch (error) {
     return next(error);
   }

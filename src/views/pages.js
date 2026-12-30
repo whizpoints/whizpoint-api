@@ -2,6 +2,7 @@ import { layout, authLayout, escapeHtml, badge, fmtDate, fmtAgo, flashFromQuery 
 import { MESSAGE_TYPES, MESSAGE_TYPE_KEYS } from '../messages/types.js';
 import { displayPhone, maskPhone } from '../phone.js';
 import { config } from '../config.js';
+import { SLA_OPTIONS, formatDuration, formatWhen } from '../tickets/notify.js';
 
 function copyButton(value, label = 'Copy') {
   return `<button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(value)}" data-label="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
@@ -208,7 +209,7 @@ export function overviewPage({ user, stats, alerts, sessions, apiKeys, query }) 
   });
 }
 
-export function sessionPage({ user, sessions, events, query, workerEnabled }) {
+export function sessionPage({ user, sessions, events, groups = [], groupSettings = {}, query, workerEnabled }) {
   const eventRows = events.length
     ? events
         .map(
@@ -270,8 +271,101 @@ export function sessionPage({ user, sessions, events, query, workerEnabled }) {
         .join('')
     : `<div class="card"><div class="empty">No WhatsApp number linked yet. <a href="/linker">Open the Session Linker</a> to pair one.</div></div>`;
 
+  const sessionOptions = sessions
+    .filter((session) => session.status !== 'revoked')
+    .map(
+      (session) =>
+        `<option value="${escapeHtml(session.id)}"${
+          session.id === groupSettings.support_group_session_id ? ' selected' : ''
+        }>${escapeHtml(displayPhone(session.phone) || session.id)} (${escapeHtml(session.status)})</option>`,
+    )
+    .join('');
+  const groupOptions = groups.length
+    ? groups
+        .map((group) => {
+          const session = sessions.find((item) => item.id === group.session_id);
+          const label = `${group.subject}${group.participant_count ? ` · ${group.participant_count} members` : ''}${
+            session ? ` · ${displayPhone(session.phone) || session.id}` : ''
+          }`;
+          return `<option value="${escapeHtml(group.jid)}" data-session="${escapeHtml(group.session_id)}"${
+            group.jid === groupSettings.support_group_jid ? ' selected' : ''
+          }>${escapeHtml(label)}</option>`;
+        })
+        .join('')
+    : `<option value="">No groups pulled yet</option>`;
+
+  const groupCard = `
+    <div class="card" style="margin-top:16px">
+      <div class="split">
+        <div>
+          <h2>Support WhatsApp group</h2>
+          <p class="card-sub">Pull the groups your linked WhatsApp number belongs to, then choose where new support tickets and technician assignments are posted.</p>
+        </div>
+        <div class="btn-row no-print">
+          <form method="post" action="/dashboard/session/groups/refresh">
+            ${sessionOptions ? `<input type="hidden" name="session_id" value="${escapeHtml(groupSettings.support_group_session_id || sessions.find((s) => s.status === 'online')?.id || '')}" />` : ''}
+            <button class="btn btn-ghost btn-sm" type="submit">Pull groups</button>
+          </form>
+        </div>
+      </div>
+      <div class="alert alert-info" style="margin-top:10px">
+        ${
+          groupSettings.support_group_jid
+            ? `Selected group: <strong>${escapeHtml(groupSettings.support_group_name || groupSettings.support_group_jid)}</strong>`
+            : 'No group selected — ticket notifications to WhatsApp are off.'
+        }
+      </div>
+      ${
+        sessionOptions
+          ? `<form method="post" action="/dashboard/session/group/select">
+              <div class="grid grid-2">
+                <div class="field"><label for="group_session">Linked WhatsApp number</label>
+                  <select class="input" id="group_session" name="session_id" data-group-session-select>${sessionOptions}</select>
+                </div>
+                <div class="field"><label for="group_jid">WhatsApp group</label>
+                  <select class="input" id="group_jid" name="group_jid" data-group-select>${groupOptions}</select>
+                </div>
+              </div>
+              <div class="btn-row" style="flex-wrap:wrap;gap:14px;margin:6px 0 14px">
+                <label><input type="checkbox" name="group_ticket_notify" value="1"${
+                  Number(groupSettings.group_ticket_notify) !== 0 ? ' checked' : ''
+                } /> Post new tickets to group</label>
+                <label><input type="checkbox" name="group_assign_notify" value="1"${
+                  Number(groupSettings.group_assign_notify) !== 0 ? ' checked' : ''
+                } /> Post assignments &amp; due times to group</label>
+                <label><input type="checkbox" name="ticket_reveal_technician" value="1"${
+                  Number(groupSettings.ticket_reveal_technician) !== 0 ? ' checked' : ''
+                } /> Show technician name to customer</label>
+              </div>
+              <div class="btn-row">
+                <button class="btn" type="submit">Save group</button>
+                <button class="btn btn-ghost" type="submit" name="clear" value="1">Disable group notifications</button>
+              </div>
+            </form>
+            <script>
+              (function () {
+                var sessionSelect = document.querySelector('[data-group-session-select]');
+                var groupSelect = document.querySelector('[data-group-select]');
+                if (!sessionSelect || !groupSelect) return;
+                var all = Array.prototype.slice.call(groupSelect.options);
+                function sync() {
+                  var match = false;
+                  all.forEach(function (option) {
+                    var show = !option.dataset.session || option.dataset.session === sessionSelect.value;
+                    option.hidden = !show;
+                    if (show && !match) { groupSelect.value = option.value; match = true; }
+                  });
+                }
+                sessionSelect.addEventListener('change', sync);
+                sync();
+              })();
+            </script>`
+          : `<p class="dim">Link and claim a WhatsApp session first, then pull your groups.</p>`
+      }
+    </div>`;
+
   return layout({
-    title: 'WhatsApp Session',
+    title: 'WhatsApp Management',
     user,
     active: 'session',
     body: `
@@ -297,6 +391,8 @@ export function sessionPage({ user, sessions, events, query, workerEnabled }) {
           </ul>
         </div>
       </div>
+
+      ${groupCard}
 
       <div class="section-title">Linked sessions</div>
       ${sessionCards}
@@ -1356,7 +1452,9 @@ export function teamPage({ user, users, tenants, isPlatformAdmin, revealReset, q
               <div class="muted" style="font-size:12px;margin-top:4px">ID: <span class="mono">${escapeHtml(u.id)}</span></div>
             </td>
             <td>${escapeHtml(u.tenant_name || u.tenant_id || '—')}<div class="mono muted" style="font-size:11px">${escapeHtml(u.tenant_id || '')}</div></td>
-            <td>${escapeHtml(u.role || 'user')}</td>
+            <td>${escapeHtml(u.role || 'user')}${u.is_technician ? ` <span class="pill">technician</span>` : ''}${
+              u.full_name ? `<div class="muted" style="font-size:12px;margin-top:4px">${escapeHtml(u.full_name)}</div>` : ''
+            }</td>
             <td>${u.is_admin ? badge('online', 'admin') : badge('muted', 'user')}${u.is_suspended ? ` ${badge('failed', 'suspended')}` : ''}</td>
             <td class="nowrap">${escapeHtml(fmtDate(u.last_login_at, user.tenant.timezone))}</td>
             <td class="nowrap">${escapeHtml(fmtDate(u.created_at, user.tenant.timezone))}</td>
@@ -1366,6 +1464,9 @@ export function teamPage({ user, users, tenants, isPlatformAdmin, revealReset, q
                 <div style="min-width:320px;margin-top:10px;text-align:left">
                   <form method="post" action="/dashboard/team/${escapeHtml(u.id)}/reset-link" style="margin-bottom:8px">
                     <button class="btn btn-ghost btn-sm" type="submit">Generate password reset link</button>
+                  </form>
+                  <form method="post" action="/dashboard/team/${escapeHtml(u.id)}/toggle-technician" style="margin-bottom:8px">
+                    <button class="btn btn-ghost btn-sm" type="submit">${u.is_technician ? 'Remove technician' : 'Register as technician'}</button>
                   </form>
                   ${resetLink ? `<div class="field"><label>Copiable reset link (expires ${escapeHtml(fmtDate(resetExpiry, user.tenant.timezone))})</label><div class="copy-field"><input class="input mono" readonly value="${escapeHtml(resetLink)}" /><span class="copy-suffix">${copyButton(resetLink, 'Copy link')}</span></div><div class="hint">Send this link to the user. It expires in 1 hour and works once.</div></div>` : ''}
                   <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1418,9 +1519,11 @@ export function teamPage({ user, users, tenants, isPlatformAdmin, revealReset, q
           <p class="card-sub">Create a user account. Share the sign-in email and a reset link (or temporary password) with them.</p>
           <form method="post" action="/dashboard/team/create">
             ${isPlatformAdmin ? `<div class="field"><label>Workspace / tenant</label><select class="input" name="tenant_id"><option value="${escapeHtml(user.tenantId)}">${escapeHtml(user.tenant.businessName || user.tenant.name)} (current)</option>${tenantOptions}</select></div>` : `<input type="hidden" name="tenant_id" value="${escapeHtml(user.tenantId)}" />`}
+            <div class="field"><label>Full name</label><input class="input" name="full_name" placeholder="Jane Wanjiku" /><div class="hint">Shown to customers when this technician is assigned.</div></div>
             <div class="field"><label>Email</label><input class="input" name="email" type="email" placeholder="user@company.com" required /></div>
             <div class="field"><label>Temporary password</label><input class="input" name="password" type="text" minlength="10" placeholder="At least 10 characters" required /><div class="hint">The user can change it after sign-in, or you can generate a reset link.</div></div>
             <div class="field"><label>Role</label><select class="input" name="role"><option value="owner">owner</option><option value="staff">staff</option><option value="member" selected>member</option></select></div>
+            <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" name="is_technician" value="1" /> <span>Register as technician (assignable to tickets)</span></label>
             ${isPlatformAdmin ? `<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" name="is_admin" value="1" /> <span>Platform admin (can see all users/logs)</span></label>` : ''}
             <button class="btn btn-primary" type="submit">Create user</button>
           </form>
@@ -1573,7 +1676,7 @@ export function logsPage({ user, isPlatformAdmin, query }) {
   });
 }
 
-export function ticketsPage({ user, rows, staff, filters, stats, query, page, hasNext }) {
+export function ticketsPage({ user, rows, staff, technicians = [], filters, stats, query, page, hasNext }) {
   const statusOptions = ['', 'new', 'open', 'in_progress', 'resolved', 'closed']
     .map((s) => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s ? s.replace('_', ' ') : 'All statuses'}</option>`)
     .join('');
@@ -1583,9 +1686,21 @@ export function ticketsPage({ user, rows, staff, filters, stats, query, page, ha
   const assigneeOptions = ['', '__unassigned', ...staff.map((s) => s.id)]
     .map((id) => `<option value="${id}" ${filters.assignee === id ? 'selected' : ''}>${id === '' ? 'All assignees' : id === '__unassigned' ? 'Unassigned only' : escapeHtml(staff.find((s) => s.id === id)?.email || id)}</option>`)
     .join('');
+  const techOptions = technicians && technicians.length ? technicians : staff;
   const staffOptionsFor = (current) =>
     `<option value="">Unassigned</option>` +
-    staff.map((s) => `<option value="${escapeHtml(s.id)}" ${current === s.id ? 'selected' : ''}>${escapeHtml(s.email)} (${escapeHtml(s.role || 'staff')})</option>`).join('');
+    techOptions
+      .map((s) => {
+        const label = s.full_name ? `${s.full_name} (${s.email})` : s.email;
+        return `<option value="${escapeHtml(s.id)}" ${current === s.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+      })
+      .join('');
+  const slaOptions = [60, ...SLA_OPTIONS.map((o) => o.minutes).filter((m) => m !== 60)]
+    .map((minutes) => {
+      const label = formatDuration(minutes);
+      return `<option value="${minutes}" ${minutes === 60 ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    })
+    .join('');
 
   const rowsHtml = rows.length
     ? rows
@@ -1595,10 +1710,11 @@ export function ticketsPage({ user, rows, staff, filters, stats, query, page, ha
             <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span>${ticket.customer_email ? `<br /><span class="muted" style="font-size:12px">${escapeHtml(ticket.customer_email)}</span>` : ''}</td>
             <td>
               <strong>${escapeHtml(ticket.subject)}</strong> <span class="pill">${escapeHtml(ticket.category || 'general')}</span>
-              <details style="margin-top:6px">
-                <summary class="muted" style="cursor:pointer;font-size:12px">Open ticket</summary>
-                <div style="margin-top:10px;min-width:300px">
+              <details style="margin-top:6px"${filters.assign ? ' open' : ''}>
+                <summary class="btn btn-ghost btn-sm" style="display:inline-flex;padding:6px 10px">Open ticket${filters.assign ? ' (assign)' : ''}</summary>
+                <div style="margin-top:10px;min-width:340px">
                   <div class="code" style="white-space:pre-wrap">${escapeHtml(ticket.message)}</div>
+                  ${ticket.sla_due_at ? `<p class="muted" style="font-size:12px;margin:8px 0 0">Response target: <strong>${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</strong>${ticket.sla_minutes ? ` (${escapeHtml(formatDuration(ticket.sla_minutes))})` : ''}${ticket.assignee_email ? ` · Assigned to ${escapeHtml(ticket.assignee_email)}` : ''}</p>` : ''}
                   <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/update" style="margin-top:12px">
                     <div class="grid grid-2">
                       <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">
@@ -1607,9 +1723,10 @@ export function ticketsPage({ user, rows, staff, filters, stats, query, page, ha
                       <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">
                         ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}" ${ticket.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
                       </select></div>
-                      <div class="field" style="margin:0"><label>Assign to</label><select class="input" name="assigned_user_id">${staffOptionsFor(ticket.assigned_user_id)}</select></div>
+                      <div class="field" style="margin:0"><label>Assign technician</label><select class="input" name="assigned_user_id">${staffOptionsFor(ticket.assigned_user_id)}</select></div>
+                      <div class="field" style="margin:0"><label>Response duration</label><select class="input" name="sla_minutes">${slaOptions}</select></div>
                     </div>
-                    <button class="btn btn-sm" type="submit" style="margin-top:10px">Save ticket</button>
+                    <button class="btn btn-sm" type="submit" style="margin-top:10px">Save &amp; notify</button>
                   </form>
                   <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/reply" style="margin-top:14px">
                     <div class="field" style="margin:0"><label>Reply on WhatsApp</label><textarea class="input" name="reply" rows="3" required placeholder="Type your reply — it is sent to the customer on WhatsApp"></textarea></div>
@@ -1649,7 +1766,7 @@ export function ticketsPage({ user, rows, staff, filters, stats, query, page, ha
       <div class="split" style="margin-bottom:14px">
         <div>
           <h2 style="margin:0">Support Tickets</h2>
-          <p class="card-sub" style="margin:4px 0 0">Tickets raised by your customers on your public support page. Assign each one to a team member and reply straight back on WhatsApp.</p>
+          <p class="card-sub" style="margin:4px 0 0">Tickets raised by your customers on your public support page. Assign a technician with a response duration; the customer and your support WhatsApp group are notified automatically.</p>
         </div>
         <span class="pill">${staff.length} team member${staff.length === 1 ? '' : 's'}</span>
       </div>
@@ -1667,6 +1784,7 @@ export function ticketsPage({ user, rows, staff, filters, stats, query, page, ha
             <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">${statusOptions}</select></div>
             <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">${priorityOptions}</select></div>
             <div class="field" style="margin:0"><label>Assignee</label><select class="input" name="assignee">${assigneeOptions}</select></div>
+            ${filters.ref ? `<input type="hidden" name="ref" value="${escapeHtml(filters.ref)}" />` : ''}
             <div class="field" style="margin:0;display:flex;align-items:flex-end;gap:8px"><button class="btn" type="submit">Filter</button><a class="btn btn-ghost" href="/dashboard/tickets">Reset</a></div>
           </div>
         </form>
