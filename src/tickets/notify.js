@@ -51,8 +51,8 @@ export function technicianName(user) {
 }
 
 function ticketLinks(ref, phone) {
-  const view = `${config.publicUrl}/dashboard/tickets?ref=${encodeURIComponent(ref)}`;
-  const assign = `${view}&assign=1`;
+  const view = `${config.publicUrl}/dashboard/tickets/${encodeURIComponent(ref)}`;
+  const assign = `${view}?assign=1`;
   const buttons = [
     { type: 'cta_url', text: 'View Ticket', url: view },
     { type: 'cta_url', text: 'Assign Technician', url: assign },

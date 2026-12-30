@@ -29,6 +29,7 @@ import {
   customersPage,
   bulkPage,
   ticketsPage,
+  ticketDetailPage,
   teamPage,
   logsPage,
 } from '../views/pages.js';
@@ -1931,6 +1932,65 @@ dashboardRouter.get('/bulk', async (req, res, next) => {
 
 /* ------------------------------ Support tickets -------------------------- */
 
+async function loadTicketTechnicians(tenantId) {
+  const staff = await all(`SELECT id, email FROM users WHERE tenant_id = ? ORDER BY email ASC`, [tenantId]);
+  let technicians = await all(
+    `SELECT id, email, full_name, role, is_technician FROM users
+      WHERE tenant_id = ? AND is_suspended = 0 AND is_technician = 1
+      ORDER BY full_name ASC, email ASC`,
+    [tenantId],
+  );
+  if (!technicians.length) {
+    technicians = await all(
+      `SELECT id, email, full_name, role, is_technician FROM users
+        WHERE tenant_id = ? AND is_suspended = 0 AND role IN ('owner','staff')
+        ORDER BY email ASC`,
+      [tenantId],
+    );
+  }
+  return { staff, technicians };
+}
+
+/** Resolves a full ticket id or the short TKT-XXXXXXXX reference shown in chat. */
+async function findTicketForTenant(tenantId, rawRef) {
+  const value = String(rawRef || '').trim();
+  const short = /^TKT-([A-Za-z0-9]{8})$/i.exec(value);
+  if (short) {
+    return one(
+      `SELECT t.*, u.email AS assignee_email
+         FROM tickets t LEFT JOIN users u ON u.id = t.assigned_user_id
+        WHERE t.tenant_id = ? AND t.id LIKE ?`,
+      [tenantId, `${short[1].toLowerCase()}%`],
+    );
+  }
+  return one(
+    `SELECT t.*, u.email AS assignee_email
+       FROM tickets t LEFT JOIN users u ON u.id = t.assigned_user_id
+      WHERE t.tenant_id = ? AND t.id = ?`,
+    [tenantId, value],
+  );
+}
+
+dashboardRouter.get('/tickets/:ticketRef', async (req, res, next) => {
+  try {
+    const ticket = await findTicketForTenant(req.user.tenantId, req.params.ticketRef);
+    if (!ticket) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    const { staff, technicians } = await loadTicketTechnicians(req.user.tenantId);
+    const tenant = await one(`SELECT id, support_url, channel_url FROM tenants WHERE id = ?`, [req.user.tenantId]);
+    return res.send(
+      ticketDetailPage({
+        user: req.user,
+        ticket: { ...ticket, support_slug: supportSlug(tenant) },
+        technicians,
+        staff,
+        query: req.query,
+      }),
+    );
+  } catch (error) {
+    return next(error);
+  }
+});
+
 dashboardRouter.get('/tickets', async (req, res, next) => {
   try {
     const page = Math.max(1, Number(req.query.page || 1) || 1);
@@ -1942,15 +2002,11 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
       ref: String(req.query.ref || '').trim(),
       assign: req.query.assign === '1',
     };
+    if (/^TKT-[A-Za-z0-9]{8}$/i.test(filters.ref)) {
+      return res.redirect(`/dashboard/tickets/${encodeURIComponent(filters.ref.toUpperCase())}`);
+    }
     const clauses = ['t.tenant_id = ?'];
     const args = [req.user.tenantId];
-    if (filters.ref) {
-      const match = /^TKT-([A-Za-z0-9]{8})$/i.exec(filters.ref);
-      if (match) {
-        clauses.push('t.id LIKE ?');
-        args.push(`${match[1].toLowerCase()}%`);
-      }
-    }
     if (['new', 'open', 'in_progress', 'resolved', 'closed'].includes(filters.status)) {
       clauses.push('t.status = ?');
       args.push(filters.status);
@@ -1972,24 +2028,7 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
         ORDER BY t.created_at DESC LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`,
       args,
     );
-    const staff = await all(
-      `SELECT id, email FROM users WHERE tenant_id = ? ORDER BY email ASC`,
-      [req.user.tenantId],
-    );
-    let technicians = await all(
-      `SELECT id, email, full_name, role, is_technician FROM users
-        WHERE tenant_id = ? AND is_suspended = 0 AND is_technician = 1
-        ORDER BY full_name ASC, email ASC`,
-      [req.user.tenantId],
-    );
-    if (!technicians.length) {
-      technicians = await all(
-        `SELECT id, email, full_name, role, is_technician FROM users
-          WHERE tenant_id = ? AND is_suspended = 0 AND role IN ('owner','staff')
-          ORDER BY email ASC`,
-        [req.user.tenantId],
-      );
-    }
+    const { staff, technicians } = await loadTicketTechnicians(req.user.tenantId);
     const count = async (sql) => Number((await one(sql, [req.user.tenantId]))?.c || 0);
     const stats = {
       total: await count(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ?`),
@@ -2088,8 +2127,9 @@ dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
         console.warn('[tickets] assignment notification failed:', error.message);
       });
     }
+    const ref = `TKT-${ticket.id.slice(0, 8).toUpperCase()}`;
     return res.redirect(
-      '/dashboard/tickets?ok=' +
+      `/dashboard/tickets/${encodeURIComponent(ref)}?ok=` +
         encodeURIComponent(isNewAssignment ? 'Ticket assigned; customer and group notified on WhatsApp.' : 'Ticket updated.'),
     );
   } catch (error) {
@@ -2117,7 +2157,8 @@ dashboardRouter.post('/tickets/:id/reply', async (req, res, next) => {
       [nowIso(), ticket.id],
     );
     await audit(req.user.tenantId, req.user.email, 'ticket.reply', { id: ticket.id });
-    return res.redirect('/dashboard/tickets?ok=' + encodeURIComponent('Reply sent on WhatsApp.'));
+    const ref = `TKT-${ticket.id.slice(0, 8).toUpperCase()}`;
+    return res.redirect(`/dashboard/tickets/${encodeURIComponent(ref)}?ok=` + encodeURIComponent('Reply sent on WhatsApp.'));
   } catch (error) {
     return next(error);
   }

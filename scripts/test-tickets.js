@@ -17,7 +17,7 @@ process.env.TURSO_AUTH_TOKEN = '';
 const { initDb, one, run, client } = await import('../src/db.js');
 const { manager } = await import('../src/wa/manager.js');
 const { notifyGroupNewTicket, notifyTicketAssigned, ticketRef, formatDuration } = await import('../src/tickets/notify.js');
-const { sessionPage, ticketsPage, teamPage } = await import('../src/views/pages.js');
+const { sessionPage, ticketsPage, ticketDetailPage, teamPage } = await import('../src/views/pages.js');
 
 await initDb();
 
@@ -92,8 +92,9 @@ assert.deepEqual(
   groupMsg.rendered.buttons.map((b) => b.text),
   ['View Ticket', 'Assign Technician', 'Copy Phone'],
 );
-assert.equal(groupMsg.rendered.buttons[0].url.includes('ref=TKT-A1B2C3D4'), true);
-assert.equal(groupMsg.rendered.buttons[1].url.includes('assign=1'), true);
+const { config } = await import('../src/config.js');
+assert.equal(groupMsg.rendered.buttons[0].url, `${config.publicUrl}/dashboard/tickets/TKT-A1B2C3D4`);
+assert.equal(groupMsg.rendered.buttons[1].url, `${config.publicUrl}/dashboard/tickets/TKT-A1B2C3D4?assign=1`);
 assert.equal(groupMsg.rendered.buttons[2].code, '254740841168');
 
 const dueAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
@@ -159,15 +160,30 @@ const ticketsHtml = ticketsPage({
   rows: [{ ...ticket, assignee_email: 'jane@example.com', sla_due_at: dueAt, sla_minutes: 120 }],
   staff: [{ id: 'u_TECH01', email: 'jane@example.com' }],
   technicians: [{ id: 'u_TECH01', email: 'jane@example.com', full_name: 'Jane Wanjiku' }],
-  filters: { status: '', priority: '', assignee: '', ref: '', assign: true },
+  filters: { status: '', priority: '', assignee: '' },
   stats: { total: 1, newCount: 1, openCount: 0, resolvedCount: 0, unassigned: 0 },
   query: {},
   page: 1,
   hasNext: false,
 });
-assert.match(ticketsHtml, /Assign technician/);
-assert.match(ticketsHtml, /Response duration/);
-assert.match(ticketsHtml, /Jane Wanjiku \(jane@example\.com\)/);
+assert.match(ticketsHtml, /href="\/dashboard\/tickets\/TKT-A1B2C3D4"/);
+assert.match(ticketsHtml, /Open &rarr;/);
+assert.doesNotMatch(ticketsHtml, /<details/);
+
+const detailHtml = ticketDetailPage({
+  user,
+  ticket: { ...ticket, assignee_email: 'jane@example.com', sla_due_at: dueAt, sla_minutes: 120 },
+  staff: [{ id: 'u_TECH01', email: 'jane@example.com' }],
+  technicians: [{ id: 'u_TECH01', email: 'jane@example.com', full_name: 'Jane Wanjiku' }],
+  query: { assign: '1' },
+});
+assert.match(detailHtml, /Customer message/);
+assert.match(detailHtml, /My internet is down and I cannot log in to the customer portal\./);
+assert.match(detailHtml, /Assign &amp; update/);
+assert.match(detailHtml, /Jane Wanjiku \(jane@example\.com\)/);
+assert.match(detailHtml, /Response duration/);
+assert.match(detailHtml, /action="\/dashboard\/tickets\/TKT-A1B2C3D4\/update"/);
+assert.match(detailHtml, /action="\/dashboard\/tickets\/TKT-A1B2C3D4\/reply"/);
 
 const teamHtml = teamPage({
   user,

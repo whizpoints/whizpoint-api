@@ -1676,6 +1676,128 @@ export function logsPage({ user, isPlatformAdmin, query }) {
   });
 }
 
+function technicianOptionsFor(technicians = [], staff = [], current = '') {
+  const options = technicians && technicians.length ? technicians : staff;
+  return (
+    `<option value="">Unassigned</option>` +
+    options
+      .map((s) => {
+        const label = s.full_name ? `${s.full_name} (${s.email})` : s.email;
+        return `<option value="${escapeHtml(s.id)}" ${current === s.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+      })
+      .join('')
+  );
+}
+
+function ticketSlaOptions(selected = 60) {
+  return [60, ...SLA_OPTIONS.map((o) => o.minutes).filter((m) => m !== 60)]
+    .map((minutes) => {
+      const label = formatDuration(minutes);
+      return `<option value="${minutes}" ${minutes === selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    })
+    .join('');
+}
+
+export function ticketDetailPage({ user, ticket, technicians = [], staff = [], query }) {
+  const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
+  const url = `/dashboard/tickets/${encodeURIComponent(ref)}`;
+  const tz = user.tenant.timezone;
+  const statusBadge = badge(
+    ticket.status === 'resolved' || ticket.status === 'closed' ? 'online' : ticket.status === 'new' ? 'sent' : 'muted',
+    ticket.status.replace('_', ' '),
+  );
+  const priorityBadge = badge(
+    ticket.priority === 'urgent' || ticket.priority === 'high' ? 'failed' : ticket.priority === 'low' ? 'muted' : 'sent',
+    ticket.priority,
+  );
+
+  return layout({
+    title: `${ref} · ${ticket.subject}`,
+    user,
+    active: 'tickets',
+    body: `
+      ${flashFromQuery(query)}
+      <div class="split" style="margin-bottom:14px;flex-wrap:wrap">
+        <div>
+          <a class="muted" href="/dashboard/tickets" style="font-size:13px;text-decoration:none">&larr; All tickets</a>
+          <h2 style="margin:6px 0 4px">${escapeHtml(ticket.subject)}</h2>
+          <div class="btn-row" style="gap:8px;flex-wrap:wrap">
+            <span class="mono pill">${escapeHtml(ref)}</span>
+            ${statusBadge}
+            ${priorityBadge}
+            <span class="pill">${escapeHtml(ticket.category || 'general')}</span>
+            <span class="muted" style="font-size:13px">Received ${escapeHtml(fmtDate(ticket.created_at, tz))}</span>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.message)}" data-label="Copy message">Copy message</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.customer_phone || '')}" data-label="Copy phone">Copy phone</button>
+        </div>
+      </div>
+
+      <div class="grid grid-2" style="align-items:start;gap:16px">
+        <div>
+          <div class="card" style="margin-bottom:16px">
+            <div class="split">
+              <h3 style="margin:0">Customer message</h3>
+              <span class="muted" style="font-size:13px">${escapeHtml(ticket.customer_name || 'Unknown customer')} · <span class="mono">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span>${ticket.customer_email ? ` · ${escapeHtml(ticket.customer_email)}` : ''}</span>
+            </div>
+            <div class="code" style="white-space:pre-wrap;margin-top:12px;font-size:14px;line-height:1.6">${escapeHtml(ticket.message)}</div>
+            <div class="btn-row" style="margin-top:10px">
+              <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.customer_phone || '')}" data-label="Copy phone">Copy customer phone</button>
+              <a class="btn btn-ghost btn-sm" href="${escapeHtml(config.publicUrl)}/support/${escapeHtml(ticket.support_slug || '')}" target="_blank" rel="noreferrer" style="${ticket.support_slug ? '' : 'display:none'}">Public support page</a>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 style="margin-top:0">Reply on WhatsApp</h3>
+            <p class="card-sub" style="margin-top:2px">Sends directly to ${escapeHtml(displayPhone(ticket.customer_phone || ''))}.</p>
+            <form method="post" action="${escapeHtml(url)}/reply">
+              <div class="field"><textarea class="input" name="reply" rows="4" required placeholder="Type your reply — it is sent to the customer on WhatsApp"></textarea></div>
+              <button class="btn btn-primary" type="submit">Send WhatsApp reply</button>
+            </form>
+          </div>
+        </div>
+
+        <div>
+          <div class="card" style="margin-bottom:16px">
+            <h3 style="margin-top:0">Assign &amp; update</h3>
+            <p class="card-sub" style="margin-top:2px">Pick a technician and a response duration. Customer and support group are notified automatically.</p>
+            <form method="post" action="${escapeHtml(url)}/update" ${query.assign === '1' ? 'data-autofocus-assign="1"' : ''}>
+              <div class="field"><label for="assign-tech">Technician</label>
+                <select class="input" id="assign-tech" name="assigned_user_id">${technicianOptionsFor(technicians, staff, ticket.assigned_user_id)}</select>
+              </div>
+              <div class="field"><label for="assign-duration">Response duration</label>
+                <select class="input" id="assign-duration" name="sla_minutes">${ticketSlaOptions(ticket.sla_minutes || 60)}</select>
+              </div>
+              <div class="grid grid-2">
+                <div class="field"><label>Status</label><select class="input" name="status">
+                  ${['new', 'open', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${ticket.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
+                </select></div>
+                <div class="field"><label>Priority</label><select class="input" name="priority">
+                  ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}" ${ticket.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
+                </select></div>
+              </div>
+              <button class="btn btn-primary" type="submit" style="margin-top:6px">Save &amp; notify</button>
+            </form>
+            ${query.assign === '1' ? `<script>document.getElementById('assign-tech')?.focus();</script>` : ''}
+          </div>
+
+          <div class="card">
+            <h3 style="margin-top:0">Assignment details</h3>
+            <p style="margin:6px 0"><strong>Assigned to:</strong> ${escapeHtml(ticket.assignee_email || 'Unassigned')}</p>
+            <p style="margin:6px 0"><strong>Response target:</strong> ${ticket.sla_due_at ? `${escapeHtml(formatWhen(ticket.sla_due_at, tz))}${ticket.sla_minutes ? ` (${escapeHtml(formatDuration(ticket.sla_minutes))})` : ''}` : 'Not set'}</p>
+            ${ticket.assigned_by ? `<p style="margin:6px 0"><strong>Assigned by:</strong> ${escapeHtml(ticket.assigned_by)}</p>` : ''}
+            <form method="post" action="${escapeHtml(url)}/delete" style="margin-top:14px" data-confirm="Delete this ticket? This cannot be undone." data-confirm-label="Delete ticket" data-confirm-danger="1">
+              <button class="btn btn-ghost btn-sm" type="submit">Delete ticket</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    `,
+  });
+}
+
 export function ticketsPage({ user, rows, staff, technicians = [], filters, stats, query, page, hasNext }) {
   const statusOptions = ['', 'new', 'open', 'in_progress', 'resolved', 'closed']
     .map((s) => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s ? s.replace('_', ' ') : 'All statuses'}</option>`)
@@ -1686,65 +1808,26 @@ export function ticketsPage({ user, rows, staff, technicians = [], filters, stat
   const assigneeOptions = ['', '__unassigned', ...staff.map((s) => s.id)]
     .map((id) => `<option value="${id}" ${filters.assignee === id ? 'selected' : ''}>${id === '' ? 'All assignees' : id === '__unassigned' ? 'Unassigned only' : escapeHtml(staff.find((s) => s.id === id)?.email || id)}</option>`)
     .join('');
-  const techOptions = technicians && technicians.length ? technicians : staff;
-  const staffOptionsFor = (current) =>
-    `<option value="">Unassigned</option>` +
-    techOptions
-      .map((s) => {
-        const label = s.full_name ? `${s.full_name} (${s.email})` : s.email;
-        return `<option value="${escapeHtml(s.id)}" ${current === s.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-      })
-      .join('');
-  const slaOptions = [60, ...SLA_OPTIONS.map((o) => o.minutes).filter((m) => m !== 60)]
-    .map((minutes) => {
-      const label = formatDuration(minutes);
-      return `<option value="${minutes}" ${minutes === 60 ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-    })
-    .join('');
 
   const rowsHtml = rows.length
     ? rows
         .map(
-          (ticket) => `<tr>
-            <td class="nowrap">${escapeHtml(fmtDate(ticket.created_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">TKT-${escapeHtml(String(ticket.id).slice(0, 8).toUpperCase())}</span></td>
-            <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span>${ticket.customer_email ? `<br /><span class="muted" style="font-size:12px">${escapeHtml(ticket.customer_email)}</span>` : ''}</td>
-            <td>
-              <strong>${escapeHtml(ticket.subject)}</strong> <span class="pill">${escapeHtml(ticket.category || 'general')}</span>
-              <details style="margin-top:6px"${filters.assign ? ' open' : ''}>
-                <summary class="btn btn-ghost btn-sm" style="display:inline-flex;padding:6px 10px">Open ticket${filters.assign ? ' (assign)' : ''}</summary>
-                <div style="margin-top:10px;min-width:340px">
-                  <div class="code" style="white-space:pre-wrap">${escapeHtml(ticket.message)}</div>
-                  ${ticket.sla_due_at ? `<p class="muted" style="font-size:12px;margin:8px 0 0">Response target: <strong>${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</strong>${ticket.sla_minutes ? ` (${escapeHtml(formatDuration(ticket.sla_minutes))})` : ''}${ticket.assignee_email ? ` · Assigned to ${escapeHtml(ticket.assignee_email)}` : ''}</p>` : ''}
-                  <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/update" style="margin-top:12px">
-                    <div class="grid grid-2">
-                      <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">
-                        ${['new', 'open', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${ticket.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
-                      </select></div>
-                      <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">
-                        ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}" ${ticket.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
-                      </select></div>
-                      <div class="field" style="margin:0"><label>Assign technician</label><select class="input" name="assigned_user_id">${staffOptionsFor(ticket.assigned_user_id)}</select></div>
-                      <div class="field" style="margin:0"><label>Response duration</label><select class="input" name="sla_minutes">${slaOptions}</select></div>
-                    </div>
-                    <button class="btn btn-sm" type="submit" style="margin-top:10px">Save &amp; notify</button>
-                  </form>
-                  <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/reply" style="margin-top:14px">
-                    <div class="field" style="margin:0"><label>Reply on WhatsApp</label><textarea class="input" name="reply" rows="3" required placeholder="Type your reply — it is sent to the customer on WhatsApp"></textarea></div>
-                    <button class="btn btn-ghost btn-sm" type="submit" style="margin-top:8px">Send WhatsApp reply</button>
-                  </form>
-                  <form method="post" action="/dashboard/tickets/${escapeHtml(ticket.id)}/delete" style="margin-top:10px" data-confirm="Delete this ticket?" data-confirm-label="Delete" data-confirm-danger="1">
-                    <button class="btn btn-ghost btn-sm" type="submit">Delete ticket</button>
-                  </form>
-                </div>
-              </details>
-            </td>
+          (ticket) => {
+            const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
+            const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
+            return `<tr style="cursor:pointer" data-ticket-row="${escapeHtml(href)}">
+            <td class="nowrap">${escapeHtml(fmtDate(ticket.created_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">${escapeHtml(ref)}</span></td>
+            <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span></td>
+            <td><a href="${escapeHtml(href)}" style="font-weight:700;text-decoration:none"><strong>${escapeHtml(ticket.subject)}</strong></a><br /><span class="muted" style="font-size:12px">${escapeHtml(String(ticket.message || '').replace(/\s+/g, ' ').slice(0, 90))}${String(ticket.message || '').length > 90 ? '…' : ''}</span></td>
             <td>${badge(ticket.priority === 'urgent' || ticket.priority === 'high' ? 'failed' : ticket.priority === 'low' ? 'muted' : 'sent', ticket.priority)}</td>
             <td>${badge(ticket.status === 'resolved' || ticket.status === 'closed' ? 'online' : ticket.status === 'new' ? 'sent' : 'muted', ticket.status.replace('_', ' '))}</td>
-            <td>${escapeHtml(ticket.assignee_email || 'Unassigned')}</td>
-          </tr>`,
+            <td>${escapeHtml(ticket.assignee_email || 'Unassigned')}${ticket.sla_due_at ? `<br /><span class="muted" style="font-size:11px">due ${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</span>` : ''}</td>
+            <td><a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a></td>
+          </tr>`;
+          },
         )
         .join('')
-    : `<tr><td colspan="6"><div class="empty">No tickets match. Share your support page link from Settings and customers can raise tickets there.</div></td></tr>`;
+    : `<tr><td colspan="7"><div class="empty">No tickets match. Share your support page link from Settings and customers can raise tickets there.</div></td></tr>`;
 
   const baseParams = new URLSearchParams();
   if (filters.status) baseParams.set('status', filters.status);
@@ -1784,18 +1867,25 @@ export function ticketsPage({ user, rows, staff, technicians = [], filters, stat
             <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">${statusOptions}</select></div>
             <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">${priorityOptions}</select></div>
             <div class="field" style="margin:0"><label>Assignee</label><select class="input" name="assignee">${assigneeOptions}</select></div>
-            ${filters.ref ? `<input type="hidden" name="ref" value="${escapeHtml(filters.ref)}" />` : ''}
             <div class="field" style="margin:0;display:flex;align-items:flex-end;gap:8px"><button class="btn" type="submit">Filter</button><a class="btn btn-ghost" href="/dashboard/tickets">Reset</a></div>
           </div>
         </form>
       </div>
 
       <div class="card">
-        <div class="split"><div><h2>Tickets</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown</p></div><span class="pill">${stats.total} total</span></div>
+        <div class="split"><div><h2>Tickets</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown · click any ticket to open it</p></div><span class="pill">${stats.total} total</span></div>
         <div class="table-wrap" style="margin-top:12px"><table>
-          <thead><tr><th>Received</th><th>Customer</th><th>Ticket</th><th>Priority</th><th>Status</th><th>Assigned to</th></tr></thead>
+          <thead><tr><th>Received</th><th>Customer</th><th>Ticket</th><th>Priority</th><th>Status</th><th>Assigned to</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table></div>
+        <script>
+          document.querySelectorAll('[data-ticket-row]').forEach(function (row) {
+            row.addEventListener('click', function (event) {
+              if (event.target.closest('a, button, input, select, textarea')) return;
+              window.location.href = row.dataset.ticketRow;
+            });
+          });
+        </script>
         <div class="split" style="margin-top:12px">
           <div>${page > 1 ? `<a class="btn btn-ghost btn-sm" href="/dashboard/tickets?${prevQuery.toString()}">Previous</a>` : ''}</div>
           <div>${hasNext ? `<a class="btn btn-ghost btn-sm" href="/dashboard/tickets?${nextQuery.toString()}">Next</a>` : ''}</div>
