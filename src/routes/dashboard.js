@@ -1951,6 +1951,20 @@ async function loadTicketTechnicians(tenantId) {
   return { staff, technicians };
 }
 
+/** Owners and platform admins see every ticket; others see unassigned + own. */
+function canSeeTicket(req, ticket) {
+  if (isPlatformAdmin(req) || req.user?.role === 'owner') return true;
+  return !ticket.assigned_user_id || ticket.assigned_user_id === (req.user?.userId || req.user?.id);
+}
+
+function ticketScopeClause(req) {
+  if (isPlatformAdmin(req) || req.user?.role === 'owner') return { sql: '', args: [] };
+  return {
+    sql: `(t.assigned_user_id IS NULL OR t.assigned_user_id = ?)`,
+    args: [req.user.userId || req.user.id],
+  };
+}
+
 /** Resolves a full ticket id or the short TKT-XXXXXXXX reference shown in chat. */
 async function findTicketForTenant(tenantId, rawRef) {
   const value = String(rawRef || '').trim();
@@ -1974,7 +1988,9 @@ async function findTicketForTenant(tenantId, rawRef) {
 dashboardRouter.get('/tickets/:ticketRef', async (req, res, next) => {
   try {
     const ticket = await findTicketForTenant(req.user.tenantId, req.params.ticketRef);
-    if (!ticket) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    if (!ticket || !canSeeTicket(req, ticket)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    }
     const { staff, technicians } = await loadTicketTechnicians(req.user.tenantId);
     const tenant = await one(`SELECT id, support_url, channel_url FROM tenants WHERE id = ?`, [req.user.tenantId]);
     return res.send(
@@ -2005,8 +2021,13 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
     if (/^TKT-[A-Za-z0-9]{8}$/i.test(filters.ref)) {
       return res.redirect(`/dashboard/tickets/${encodeURIComponent(filters.ref.toUpperCase())}`);
     }
+    const scope = ticketScopeClause(req);
     const clauses = ['t.tenant_id = ?'];
     const args = [req.user.tenantId];
+    if (scope.sql) {
+      clauses.push(scope.sql);
+      args.push(...scope.args);
+    }
     if (['new', 'open', 'in_progress', 'resolved', 'closed'].includes(filters.status)) {
       clauses.push('t.status = ?');
       args.push(filters.status);
@@ -2029,19 +2050,15 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
       args,
     );
     const { staff, technicians } = await loadTicketTechnicians(req.user.tenantId);
-    const count = async (sql) => Number((await one(sql, [req.user.tenantId]))?.c || 0);
+    const count = async (where) =>
+      Number((await one(`SELECT COUNT(*) AS c FROM tickets t WHERE ${where}`, [req.user.tenantId, ...scope.args]))?.c || 0);
+    const visible = scope.sql ? `t.tenant_id = ? AND ${scope.sql}` : `t.tenant_id = ?`;
     const stats = {
-      total: await count(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ?`),
-      newCount: await count(`SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND status = 'new'`),
-      openCount: await count(
-        `SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND status IN ('open', 'in_progress')`,
-      ),
-      resolvedCount: await count(
-        `SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND status IN ('resolved', 'closed')`,
-      ),
-      unassigned: await count(
-        `SELECT COUNT(*) AS c FROM tickets WHERE tenant_id = ? AND assigned_user_id IS NULL AND status NOT IN ('resolved', 'closed')`,
-      ),
+      total: await count(visible),
+      newCount: await count(`${visible} AND t.status = 'new'`),
+      openCount: await count(`${visible} AND t.status IN ('open', 'in_progress')`),
+      resolvedCount: await count(`${visible} AND t.status IN ('resolved', 'closed')`),
+      unassigned: await count(`${visible} AND t.assigned_user_id IS NULL AND t.status NOT IN ('resolved', 'closed')`),
     };
     return res.send(
       ticketsPage({
@@ -2063,8 +2080,10 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
 
 dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
   try {
-    const ticket = await one(`SELECT * FROM tickets WHERE id = ? AND tenant_id = ?`, [req.params.id, req.user.tenantId]);
-    if (!ticket) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
+    if (!ticket || !canSeeTicket(req, ticket)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    }
     const status = ['new', 'open', 'in_progress', 'resolved', 'closed'].includes(req.body.status)
       ? req.body.status
       : ticket.status;
@@ -2139,8 +2158,10 @@ dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
 
 dashboardRouter.post('/tickets/:id/reply', async (req, res, next) => {
   try {
-    const ticket = await one(`SELECT * FROM tickets WHERE id = ? AND tenant_id = ?`, [req.params.id, req.user.tenantId]);
-    if (!ticket) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
+    if (!ticket || !canSeeTicket(req, ticket)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    }
     const reply = String(req.body.reply || '').trim().slice(0, 2000);
     if (!reply) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Type a reply first.'));
     const phone = normalizePhone(ticket.customer_phone);
@@ -2166,8 +2187,12 @@ dashboardRouter.post('/tickets/:id/reply', async (req, res, next) => {
 
 dashboardRouter.post('/tickets/:id/delete', async (req, res, next) => {
   try {
-    await run(`DELETE FROM tickets WHERE id = ? AND tenant_id = ?`, [req.params.id, req.user.tenantId]);
-    await audit(req.user.tenantId, req.user.email, 'ticket.delete', { id: req.params.id });
+    const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
+    if (!ticket || !canSeeTicket(req, ticket)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    }
+    await run(`DELETE FROM tickets WHERE id = ? AND tenant_id = ?`, [ticket.id, req.user.tenantId]);
+    await audit(req.user.tenantId, req.user.email, 'ticket.delete', { id: ticket.id });
     return res.redirect('/dashboard/tickets?ok=' + encodeURIComponent('Ticket deleted.'));
   } catch (error) {
     return next(error);

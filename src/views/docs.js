@@ -531,7 +531,7 @@ curl -X POST -H "X-API-Key: YOUR_API_KEY" -H "Content-Type: application/json" \\
         <li>When a customer submits a ticket on your public support page, the group receives a short summary with the sender, ticket reference, and <strong>View Ticket</strong>, <strong>Assign Technician</strong> and <strong>Copy Phone</strong> actions.</li>
         <li><strong>View Ticket</strong> and <strong>Assign Technician</strong> open a dedicated ticket page with the full customer message, copy actions and a single assign-and-reply form. Choose a technician and a response duration, then save. The customer gets a WhatsApp confirmation (with technician name by default) and the group gets the assignee, who assigned it, and the due time.</li>
       </ol>
-      <p class="muted" style="margin:12px 0 0;font-size:13px">Group posting is optional and can be toggled off per notification type on the WhatsApp Management page. If WhatsApp rejects buttons in a group, the same summary and links are delivered as plain text.</p>`,
+      <p class="muted" style="margin:12px 0 0;font-size:13px">Group posting is optional and can be toggled off per notification type on the WhatsApp Management page. If WhatsApp rejects buttons in a group, the same summary and links are delivered as plain text. In the dashboard, technicians see unassigned tickets and tickets assigned to them; owners and platform admins see all tickets.</p>`,
     )}
   `;
 
