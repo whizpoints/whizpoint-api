@@ -14,6 +14,7 @@ import {
   SESSION_COOKIE,
 } from './src/auth.js';
 import { rateLimit, clientIp } from './src/ratelimit.js';
+import { canAccessSection, homeForRole, roleBucket } from './src/access.js';
 import { apiRouter } from './src/routes/api.js';
 import { dashboardRouter } from './src/routes/dashboard.js';
 import { linkerRouter } from './src/routes/linker.js';
@@ -80,10 +81,22 @@ export function buildApp() {
     apiRouter,
   );
 
-  // Isolated pairing UI (no dashboard session required).
+  // Isolated pairing UI (no dashboard session required, but staff/platform
+  // accounts must not pair numbers from outside their permitted sections).
+  app.use('/linker', asyncHandler(async (req, res, next) => {
+    const user = await getSessionUser(req).catch(() => null);
+    if (user && roleBucket(user) === 'staff') return res.redirect(homeForRole(user));
+    if (user && roleBucket(user) === 'platform') return res.redirect(homeForRole(user));
+    return next();
+  }));
   app.use('/linker', linkerRouter);
 
-  // Public integration documentation.
+  // Public integration documentation; staff accounts see tickets only.
+  app.use('/docs', asyncHandler(async (req, res, next) => {
+    const user = await getSessionUser(req).catch(() => null);
+    if (user && !canAccessSection(user, 'docs')) return res.redirect(homeForRole(user));
+    return next();
+  }));
   app.use(docsRouter);
 
   /* ------------------------------ M-Pesa flow ----------------------------- */

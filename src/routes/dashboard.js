@@ -9,6 +9,7 @@ import { createOutboundMessage, resendMessage } from '../messages/service.js';
 import { MESSAGE_TYPE_KEYS, isMessageType, validateMessageInput } from '../messages/types.js';
 import { renderMessage, supportPageUrl, supportSlug } from '../messages/render.js';
 import { isGroupJid, normalizePhone } from '../phone.js';
+import { canAccessSection, homeForRole, roleBucket } from '../access.js';
 import {
   SLA_OPTIONS,
   formatWhen,
@@ -36,6 +37,43 @@ import {
 
 export const dashboardRouter = Router();
 
+function sectionForPath(pathname) {
+  const path = String(pathname || '/').replace(/^\/+/, '');
+  if (!path) return 'overview';
+  const head = path.split('/')[0];
+  return (
+    {
+      session: 'session',
+      test: 'test',
+      messages: 'messages',
+      customers: 'customers',
+      bulk: 'bulk',
+      tickets: 'tickets',
+      'api-keys': 'keys',
+      templates: 'templates',
+      team: 'team',
+      logs: 'logs',
+      settings: 'settings',
+      'api': path.startsWith('api/logs') ? 'logs' : path.startsWith('api/session-status') ? 'session' : 'overview',
+    }[head] || 'overview'
+  );
+}
+
+// Enforce role-based access on every dashboard route, including direct URLs.
+// Platform: read-only overview/session/logs (no other businesses' users).
+// Staff/technician: tickets only.
+dashboardRouter.use((req, res, next) => {
+  const bucket = roleBucket(req.user);
+  const section = sectionForPath(req.path);
+  if (canAccessSection(req.user, section)) {
+    if (bucket === 'platform' && req.method !== 'GET') {
+      return res.redirect(homeForRole(req.user) + '?err=' + encodeURIComponent('Platform view is read-only.'));
+    }
+    return next();
+  }
+  return res.redirect(homeForRole(req.user) + '?err=' + encodeURIComponent('You do not have access to that section.'));
+});
+
 function isPlatformAdmin(req) {
   return Boolean(req.user?.isAdmin) || config.adminEmails.includes(String(req.user?.email || '').toLowerCase());
 }
@@ -52,31 +90,26 @@ async function ensureAdminUserFlag(req) {
 
 /* ----------------------------- Team & Users ------------------------------ */
 
-async function loadTeamData(user, platformAdmin) {
-  const scopeWhere = platformAdmin ? '' : 'WHERE u.tenant_id = ?';
-  const scopeArgs = platformAdmin ? [] : [user.tenantId];
-  const [users, tenants] = await Promise.all([
-    all(
-      `SELECT u.id, u.tenant_id, u.email, u.full_name, u.role, u.is_admin, u.is_suspended,
-              u.is_technician, u.created_at, u.last_login_at,
-              t.name AS tenant_name
-         FROM users u
-         LEFT JOIN tenants t ON t.id = u.tenant_id
-         ${scopeWhere}
-         ORDER BY u.created_at DESC
-         LIMIT 500`,
-      scopeArgs,
-    ),
-    platformAdmin ? all(`SELECT id, name, business_name FROM tenants ORDER BY created_at DESC`) : Promise.resolve([]),
-  ]);
-  return { users, tenants };
+async function loadTeamData(user) {
+  // Team/user data is always scoped to the signed-in business; no cross-tenant user directory.
+  const users = await all(
+    `SELECT u.id, u.tenant_id, u.email, u.full_name, u.role, u.is_admin, u.is_suspended,
+            u.is_technician, u.created_at, u.last_login_at,
+            t.name AS tenant_name
+       FROM users u
+       LEFT JOIN tenants t ON t.id = u.tenant_id
+      WHERE u.tenant_id = ?
+      ORDER BY u.created_at DESC
+      LIMIT 500`,
+    [user.tenantId],
+  );
+  return { users, tenants: [] };
 }
 
 dashboardRouter.get('/team', async (req, res, next) => {
   try {
-    const platformAdmin = await ensureAdminUserFlag(req) || isPlatformAdmin(req);
-    const { users, tenants } = await loadTeamData(req.user, platformAdmin);
-    return res.send(teamPage({ user: req.user, users, tenants, isPlatformAdmin: platformAdmin, revealReset: null, query: req.query }));
+    const { users, tenants } = await loadTeamData(req.user);
+    return res.send(teamPage({ user: req.user, users, tenants, isPlatformAdmin: false, revealReset: null, query: req.query }));
   } catch (error) {
     return next(error);
   }
@@ -92,7 +125,7 @@ dashboardRouter.post('/team/create', async (req, res, next) => {
     const fullName = String(req.body.full_name || '').trim().slice(0, 120);
     const isTechnician = req.body.is_technician ? 1 : 0;
     const isAdminFlag = platformAdmin && req.body.is_admin ? 1 : 0;
-    const targetTenantId = platformAdmin && req.body.tenant_id ? String(req.body.tenant_id).trim() : req.user.tenantId;
+    const targetTenantId = req.user.tenantId;
 
     if (!EMAIL_RE.test(email)) {
       return res.redirect('/dashboard/team?err=' + encodeURIComponent('Enter a valid email address.'));
@@ -127,7 +160,7 @@ dashboardRouter.post('/team/create', async (req, res, next) => {
 async function findScopedUser(req, targetId) {
   const row = await one(`SELECT * FROM users WHERE id = ?`, [targetId]);
   if (!row) return null;
-  if (!isPlatformAdmin(req) && row.tenant_id !== req.user.tenantId) return null;
+  if (row.tenant_id !== req.user.tenantId) return null;
   return row;
 }
 
@@ -521,20 +554,31 @@ dashboardRouter.get('/', async (req, res, next) => {
     if (offline.length && sessions.some((s) => s.status === 'online')) {
       alerts.push({ tone: 'warn', text: `${offline.length} linked session(s) are not online.`, href: '/dashboard/session', linkLabel: 'Open sessions' });
     }
+    const isPlatform = roleBucket(req.user) === 'platform';
     if (Number(failedWebhooks?.count || 0) > 0) {
       alerts.push({
         tone: 'bad',
         text: `${failedWebhooks.count} webhook delivery(ies) failed permanently. Check your endpoint.`,
-        href: '/dashboard/api-keys',
-        linkLabel: 'Review keys',
+        href: isPlatform ? '/dashboard/logs' : '/dashboard/api-keys',
+        linkLabel: isPlatform ? 'View logs' : 'Review keys',
       });
     }
-    if (apiKeys.some((key) => key.status === 'active' && !key.webhook_url)) {
+    if (!isPlatform && apiKeys.some((key) => key.status === 'active' && !key.webhook_url)) {
       alerts.push({ tone: 'info', text: 'Some API keys have no webhook URL, so Pay Now and Cancel events will not reach your site.' });
     }
 
+    const platformSessions = isPlatform
+      ? await all(
+          `SELECT s.phone, s.status, s.last_seen_at, t.name AS tenant_name, t.business_name
+             FROM wa_sessions s LEFT JOIN tenants t ON t.id = s.tenant_id
+            ORDER BY s.status = 'online' DESC, s.last_seen_at DESC LIMIT 100`,
+        )
+      : [];
+
     return res.send(
       overviewPage({
+        minimal: isPlatform,
+        platformSessions,
         user: req.user,
         stats: {
           sessions,
@@ -590,6 +634,7 @@ dashboardRouter.get('/session', async (req, res, next) => {
         groupSettings: groupSettings || {},
         query: req.query,
         workerEnabled: config.workerEnabled,
+        readOnly: roleBucket(req.user) === 'platform',
       }),
     );
   } catch (error) {

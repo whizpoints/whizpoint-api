@@ -16,6 +16,7 @@
     "smoke:webhook": "node scripts/smoke-webhook.js",
     "test:panel-adapter": "node scripts/test-panel-adapter.js",
     "test:tickets": "node scripts/test-tickets.js",
+    "test:access": "node scripts/test-access.js",
     "init:test": "node scripts/init-test-messages.js"
   },
   "dependencies": {

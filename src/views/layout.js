@@ -1,4 +1,5 @@
 import { APP_NAME, APP_TAGLINE } from '../config.js';
+import { canAccessSection, roleBucket } from '../access.js';
 
 export function escapeHtml(value = '') {
   return String(value).replace(/[&<>"']/g, (char) => {
@@ -157,18 +158,20 @@ function brandMarkup({ publicBrand = false, showTagline = true } = {}) {
   </a>`;
 }
 
-function sidebarNav(active) {
-  return NAV.map(
-    (group) => `<div class="nav-group">
+function sidebarNav(active, user) {
+  return NAV.map((group) => {
+    const items = group.items.filter((item) => canAccessSection(user, item.key));
+    if (!items.length) return '';
+    return `<div class="nav-group">
       <span class="nav-group-label">${escapeHtml(group.label)}</span>
-      ${group.items
+      ${items
         .map(
           (item) =>
             `<a class="nav-item ${active === item.key ? 'active' : ''}" href="${item.href}">${icon(item.icon)}<span>${escapeHtml(item.label)}</span></a>`,
         )
         .join('')}
-    </div>`,
-  ).join('');
+    </div>`;
+  }).join('');
 }
 
 const PUBLIC_LINKS = [
@@ -431,7 +434,7 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
           <span class="bars"><i></i><i></i></span>
         </button>
       </div>
-      <nav class="nav" aria-label="Dashboard navigation">${sidebarNav(active)}</nav>
+      <nav class="nav" aria-label="Dashboard navigation">${sidebarNav(active, user)}</nav>
       <div class="sidebar-foot">
         <div class="user-chip">
           <span class="avatar">${escapeHtml((user?.tenant?.businessName || user?.email || 'W').slice(0, 1).toUpperCase())}</span>
@@ -452,18 +455,18 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
           <span class="bars"><i></i><i></i><i></i></span>
         </button>
         ${brandMarkup({ showTagline: false })}
-        <a class="btn btn-ghost btn-sm" href="/linker">Link</a>
+        ${canAccessSection(user, 'session') && roleBucket(user) !== 'platform' ? `<a class="btn btn-ghost btn-sm" href="/linker">Link</a>` : ''}
       </div>
 
       <header class="topbar">
         <div class="topbar-lead">
           <span class="eyebrow">${escapeHtml(APP_NAME)} console</span>
           <h1>${escapeHtml(title)}</h1>
-          <p class="muted">Manage sessions, API keys and message delivery in one place.</p>
+          <p class="muted">${roleBucket(user) === 'staff' ? 'Your assigned support tickets.' : roleBucket(user) === 'platform' ? 'Platform health, connection status and operational logs.' : 'Manage sessions, API keys and message delivery in one place.'}</p>
         </div>
         <div class="topbar-actions">
-          <a class="btn btn-ghost btn-sm" href="/docs">Integration docs</a>
-          <a class="btn btn-sm" href="/linker">Link a number</a>
+          ${canAccessSection(user, 'docs') ? `<a class="btn btn-ghost btn-sm" href="/docs">Integration docs</a>` : ''}
+          ${canAccessSection(user, 'session') && roleBucket(user) !== 'platform' ? `<a class="btn btn-sm" href="/linker">Link a number</a>` : ''}
         </div>
       </header>
       <main class="content${wide ? ' content-wide' : ''}">${body}</main>

@@ -130,7 +130,7 @@ function alertCard(alerts) {
     .join('')}</div>`;
 }
 
-export function overviewPage({ user, stats, alerts, sessions, apiKeys, query }) {
+export function overviewPage({ user, stats, alerts, sessions, apiKeys, query, minimal = false, platformSessions = [] }) {
   const session = sessions[0];
   const kpiIcons = {
     socket:
@@ -169,7 +169,23 @@ export function overviewPage({ user, stats, alerts, sessions, apiKeys, query }) 
         ${kpi('Queue', String(stats.messages.queued), `${escapeHtml(String(stats.messages.delivered))} delivered · ${escapeHtml(String(stats.buttonEvents))} button events`, 'queue', 'gold')}
       </div>
 
-      <div class="grid grid-1-2" style="margin-top:18px">
+      ${minimal ? `<div class="card" style="margin-top:18px">
+        <div class="split"><div><h2>Linked WhatsApp sessions</h2><p class="card-sub" style="margin:0">Connection status across workspaces — no accounts or user directories.</p></div><a class="btn btn-ghost btn-sm" href="/dashboard/logs">System logs</a></div>
+        <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Workspace</th><th>Number</th><th>Status</th><th>Last seen</th></tr></thead><tbody>${
+          platformSessions.length
+            ? platformSessions
+                .map(
+                  (s) => `<tr>
+                    <td>${escapeHtml(s.business_name || s.tenant_name || s.tenant_id || '—')}</td>
+                    <td class="mono">${escapeHtml(displayPhone(s.phone) || '—')}</td>
+                    <td>${badge(s.status)}</td>
+                    <td class="nowrap">${escapeHtml(fmtAgo(s.last_seen_at))}</td>
+                  </tr>`,
+                )
+                .join('')
+            : `<tr><td colspan="4"><div class="empty">No linked sessions.</div></td></tr>`
+        }</tbody></table></div>
+      </div>` : `<div class="grid grid-1-2" style="margin-top:18px">
         <div class="card card-tint">
           <div class="card-topline"><h2>Set-up checklist</h2><span class="badge ${setup.length ? 'badge-warn' : 'badge-ok'}"><span class="dot"></span>${setup.length ? `${setup.length} step${setup.length === 1 ? '' : 's'} left` : 'Live'}</span></div>
           <p class="card-sub">Complete these to go live.</p>
@@ -204,12 +220,12 @@ export function overviewPage({ user, stats, alerts, sessions, apiKeys, query }) 
               : `<div class="empty" style="margin-top:10px"><strong>No messages yet</strong>Send your first request from the <a href="/docs">integration docs</a> and it will appear here.</div>`
           }
         </div>
-      </div>
+      </div>`}
     `,
   });
 }
 
-export function sessionPage({ user, sessions, events, groups = [], groupSettings = {}, query, workerEnabled }) {
+export function sessionPage({ user, sessions, events, groups = [], groupSettings = {}, query, workerEnabled, readOnly = false }) {
   const eventRows = events.length
     ? events
         .map(
@@ -234,15 +250,14 @@ export function sessionPage({ user, sessions, events, groups = [], groupSettings
                 <h2 style="margin-bottom:6px">${escapeHtml(displayPhone(session.phone) || 'Linked number')}</h2>
                 <div class="btn-row">
                   ${badge(session.status)}
-                  <span class="mono dim">${escapeHtml(key)}</span>
-                  ${copyButton(key, 'Copy key')}
+                  ${readOnly ? '' : `<span class="mono dim">${escapeHtml(key)}</span>${copyButton(key, 'Copy key')}`}
                 </div>
                 <p class="card-sub" style="margin-top:8px">Claimed ${escapeHtml(fmtDate(session.claimed_at, user.tenant.timezone))} · Last seen ${escapeHtml(fmtAgo(session.last_seen_at))}</p>
               </div>
-              <div class="btn-row no-print">
+              ${readOnly ? '' : `<div class="btn-row no-print">
                 ${canRestart ? `<form method="post" action="/dashboard/session/${escapeHtml(session.id)}/restart"><button class="btn btn-ghost btn-sm" type="submit">Restart</button></form>` : ''}
                 ${session.status !== 'revoked' ? `<form method="post" action="/dashboard/session/${escapeHtml(session.id)}/unlink" data-confirm="Unlink this WhatsApp number? You will need to pair it again." data-confirm-label="Unlink" data-confirm-danger="1"><button class="btn btn-danger btn-sm" type="submit">Unlink</button></form>` : ''}
-              </div>
+              </div>`}
             </div>
             <div class="grid grid-3" style="margin-top:12px">
               <div class="mini-card">
@@ -269,7 +284,7 @@ export function sessionPage({ user, sessions, events, groups = [], groupSettings
           </div>`;
         })
         .join('')
-    : `<div class="card"><div class="empty">No WhatsApp number linked yet. <a href="/linker">Open the Session Linker</a> to pair one.</div></div>`;
+    : `<div class="card"><div class="empty">No WhatsApp number linked yet.${readOnly ? '' : ' <a href="/linker">Open the Session Linker</a> to pair one.'}</div></div>`;
 
   const sessionOptions = sessions
     .filter((session) => session.status !== 'revoked')
@@ -365,12 +380,12 @@ export function sessionPage({ user, sessions, events, groups = [], groupSettings
     </div>`;
 
   return layout({
-    title: 'WhatsApp Management',
+    title: readOnly ? 'Session Status' : 'WhatsApp Management',
     user,
     active: 'session',
     body: `
       ${flashFromQuery(query)}
-      <div class="grid grid-2">
+      ${readOnly ? '' : `<div class="grid grid-2">
         <div class="card">
           <h2>Claim a session</h2>
           <p class="card-sub">Paste the session key produced by the Session Linker. The key is formatted <span class="mono">whizpoint!&lt;id&gt;</span>.</p>
@@ -392,7 +407,7 @@ export function sessionPage({ user, sessions, events, groups = [], groupSettings
         </div>
       </div>
 
-      ${groupCard}
+      ${groupCard}`}
 
       <div class="section-title">Linked sessions</div>
       ${sessionCards}
