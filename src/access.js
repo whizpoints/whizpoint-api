@@ -2,8 +2,8 @@ import { config } from './config.js';
 
 /**
  * Role buckets:
- *  - platform: developer / platform admin -> logs + minimal critical status,
- *    never another business's user directory.
+ *  - platform: developer / platform admin -> full management of their own
+ *    business plus platform-wide System Logs (never other businesses' users).
  *  - owner: business owner -> full management of their own workspace.
  *  - staff: staff / technician -> tickets only.
  */
@@ -17,12 +17,14 @@ export function roleBucket(user) {
   return 'staff';
 }
 
+const OWNER_SECTIONS = new Set([
+  'overview', 'session', 'test', 'messages', 'customers', 'bulk', 'tickets',
+  'keys', 'templates', 'docs', 'team', 'logs', 'settings',
+]);
+
 const SECTIONS = {
-  platform: new Set(['overview', 'session', 'logs']),
-  owner: new Set([
-    'overview', 'session', 'test', 'messages', 'customers', 'bulk', 'tickets',
-    'keys', 'templates', 'docs', 'team', 'logs', 'settings',
-  ]),
+  platform: OWNER_SECTIONS,
+  owner: OWNER_SECTIONS,
   staff: new Set(['tickets']),
 };
 
@@ -31,6 +33,5 @@ export function canAccessSection(user, key) {
 }
 
 export function homeForRole(user) {
-  const bucket = roleBucket(user);
-  return bucket === 'staff' ? '/dashboard/tickets' : bucket === 'platform' ? '/dashboard/logs' : '/dashboard';
+  return roleBucket(user) === 'staff' ? '/dashboard/tickets' : '/dashboard';
 }

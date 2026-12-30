@@ -81,12 +81,10 @@ export function buildApp() {
     apiRouter,
   );
 
-  // Isolated pairing UI (no dashboard session required, but staff/platform
-  // accounts must not pair numbers from outside their permitted sections).
+  // Isolated pairing UI (no dashboard session required; staff accounts see tickets only).
   app.use('/linker', asyncHandler(async (req, res, next) => {
     const user = await getSessionUser(req).catch(() => null);
-    if (user && roleBucket(user) === 'staff') return res.redirect(homeForRole(user));
-    if (user && roleBucket(user) === 'platform') return res.redirect(homeForRole(user));
+    if (user && !canAccessSection(user, 'session')) return res.redirect(homeForRole(user));
     return next();
   }));
   app.use('/linker', linkerRouter);

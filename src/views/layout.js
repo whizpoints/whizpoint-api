@@ -455,18 +455,18 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
           <span class="bars"><i></i><i></i><i></i></span>
         </button>
         ${brandMarkup({ showTagline: false })}
-        ${canAccessSection(user, 'session') && roleBucket(user) !== 'platform' ? `<a class="btn btn-ghost btn-sm" href="/linker">Link</a>` : ''}
+        ${canAccessSection(user, 'session') ? `<a class="btn btn-ghost btn-sm" href="/linker">Link</a>` : ''}
       </div>
 
       <header class="topbar">
         <div class="topbar-lead">
           <span class="eyebrow">${escapeHtml(APP_NAME)} console</span>
           <h1>${escapeHtml(title)}</h1>
-          <p class="muted">${roleBucket(user) === 'staff' ? 'Your assigned support tickets.' : roleBucket(user) === 'platform' ? 'Platform health, connection status and operational logs.' : 'Manage sessions, API keys and message delivery in one place.'}</p>
+          <p class="muted">${roleBucket(user) === 'staff' ? 'Your assigned support tickets.' : 'Manage sessions, API keys and message delivery in one place.'}</p>
         </div>
         <div class="topbar-actions">
           ${canAccessSection(user, 'docs') ? `<a class="btn btn-ghost btn-sm" href="/docs">Integration docs</a>` : ''}
-          ${canAccessSection(user, 'session') && roleBucket(user) !== 'platform' ? `<a class="btn btn-sm" href="/linker">Link a number</a>` : ''}
+          ${canAccessSection(user, 'session') ? `<a class="btn btn-sm" href="/linker">Link a number</a>` : ''}
         </div>
       </header>
       <main class="content${wide ? ' content-wide' : ''}">${body}</main>

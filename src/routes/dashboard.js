@@ -60,17 +60,12 @@ function sectionForPath(pathname) {
 }
 
 // Enforce role-based access on every dashboard route, including direct URLs.
-// Platform: read-only overview/session/logs (no other businesses' users).
+// Platform/owner: full management of their own business (all data queries are
+// tenant-scoped) plus platform-wide logs for platform admins.
 // Staff/technician: tickets only.
 dashboardRouter.use((req, res, next) => {
-  const bucket = roleBucket(req.user);
   const section = sectionForPath(req.path);
-  if (canAccessSection(req.user, section)) {
-    if (bucket === 'platform' && req.method !== 'GET') {
-      return res.redirect(homeForRole(req.user) + '?err=' + encodeURIComponent('Platform view is read-only.'));
-    }
-    return next();
-  }
+  if (canAccessSection(req.user, section)) return next();
   return res.redirect(homeForRole(req.user) + '?err=' + encodeURIComponent('You do not have access to that section.'));
 });
 
@@ -195,14 +190,13 @@ dashboardRouter.post('/team/:id/reset-link', async (req, res, next) => {
       emailed = false;
     }
 
-    const platformAdmin = isPlatformAdmin(req);
-    const { users, tenants } = await loadTeamData(req.user, platformAdmin);
+    const { users, tenants } = await loadTeamData(req.user);
     return res.send(
       teamPage({
         user: req.user,
         users,
         tenants,
-        isPlatformAdmin: platformAdmin,
+        isPlatformAdmin: false,
         revealReset: { userId: target.id, url, expiresAt },
         query: { ok: emailed ? 'Reset link generated and emailed (also copyable below).' : 'Reset link generated — copy and send it to the user. Valid for 1 hour.' },
       }),
@@ -554,31 +548,20 @@ dashboardRouter.get('/', async (req, res, next) => {
     if (offline.length && sessions.some((s) => s.status === 'online')) {
       alerts.push({ tone: 'warn', text: `${offline.length} linked session(s) are not online.`, href: '/dashboard/session', linkLabel: 'Open sessions' });
     }
-    const isPlatform = roleBucket(req.user) === 'platform';
     if (Number(failedWebhooks?.count || 0) > 0) {
       alerts.push({
         tone: 'bad',
         text: `${failedWebhooks.count} webhook delivery(ies) failed permanently. Check your endpoint.`,
-        href: isPlatform ? '/dashboard/logs' : '/dashboard/api-keys',
-        linkLabel: isPlatform ? 'View logs' : 'Review keys',
+        href: '/dashboard/api-keys',
+        linkLabel: 'Review keys',
       });
     }
-    if (!isPlatform && apiKeys.some((key) => key.status === 'active' && !key.webhook_url)) {
+    if (apiKeys.some((key) => key.status === 'active' && !key.webhook_url)) {
       alerts.push({ tone: 'info', text: 'Some API keys have no webhook URL, so Pay Now and Cancel events will not reach your site.' });
     }
 
-    const platformSessions = isPlatform
-      ? await all(
-          `SELECT s.phone, s.status, s.last_seen_at, t.name AS tenant_name, t.business_name
-             FROM wa_sessions s LEFT JOIN tenants t ON t.id = s.tenant_id
-            ORDER BY s.status = 'online' DESC, s.last_seen_at DESC LIMIT 100`,
-        )
-      : [];
-
     return res.send(
       overviewPage({
-        minimal: isPlatform,
-        platformSessions,
         user: req.user,
         stats: {
           sessions,
@@ -634,7 +617,6 @@ dashboardRouter.get('/session', async (req, res, next) => {
         groupSettings: groupSettings || {},
         query: req.query,
         workerEnabled: config.workerEnabled,
-        readOnly: roleBucket(req.user) === 'platform',
       }),
     );
   } catch (error) {

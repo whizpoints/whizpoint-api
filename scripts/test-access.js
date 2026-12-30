@@ -76,19 +76,25 @@ assert.match(staffTickets, /TKT-A1B2C3D4/);
 assert.doesNotMatch(staffTickets, /TKT-B2C3D4E5/);
 assert.equal((await get('staff', '/dashboard/tickets/TKT-B2C3D4E5')).status, 302);
 
-// Platform: overview + session status + logs, read-only, no other businesses' users.
+// Platform admin: full access to own business + platform-wide logs, never other businesses' users.
 const platOverview = await (await get('platform', '/dashboard')).text();
-assert.match(platOverview, /Linked WhatsApp sessions/);
-assert.doesNotMatch(platOverview, /Create API key|Message log|Team &amp; Users|Integration Docs|secret@beta\.com/);
+assert.match(platOverview, /Set-up checklist|Recent messages|Quick actions/);
+assert.doesNotMatch(platOverview, /secret@beta\.com/);
 assert.equal((await get('platform', '/dashboard/logs')).status, 200);
+const platLogs = await (await get('platform', '/dashboard/api/logs')).json();
+assert.equal(platLogs.success, true, JSON.stringify(platLogs));
 const platSession = await (await get('platform', '/dashboard/session')).text();
-assert.match(platSession, /Session Status/);
-assert.doesNotMatch(platSession, /Claim a session|Pull groups|Copy key|Unlink/);
-assert.match((await post('platform', '/dashboard/session/claim', 'session_key=whizpoint!abc123def456')).headers.get('location'), /read-only/);
-assert.match((await get('platform', '/dashboard/team')).headers.get('location'), /\/dashboard\/logs/);
-assert.match((await get('platform', '/dashboard/tickets')).headers.get('location'), /\/dashboard\/logs/);
-assert.match((await get('platform', '/dashboard/api-keys')).headers.get('location'), /\/dashboard\/logs/);
-assert.match((await get('platform', '/linker')).headers.get('location'), /\/dashboard\/logs/);
+assert.match(platSession, /WhatsApp Management/);
+assert.match(platSession, /Claim a session|Pull groups|Copy key/);
+assert.equal((await get('platform', '/dashboard/api-keys')).status, 200);
+assert.equal((await get('platform', '/dashboard/tickets')).status, 200);
+assert.equal((await get('platform', '/docs')).status, 200);
+assert.equal((await get('platform', '/linker')).status, 200);
+const platTeam = await (await get('platform', '/dashboard/team')).text();
+assert.match(platTeam, /dev@whizpoint\.app|owner@alpha\.com|tech@alpha\.com/);
+assert.doesNotMatch(platTeam, /secret@beta\.com/);
+assert.match(platTeam, /Users in your workspace/);
+assert.doesNotMatch(platTeam, /all users across all workspaces/);
 
 // Owner: full workspace, but only own tenant's users.
 const ownerTeam = await (await get('owner', '/dashboard/team')).text();
@@ -101,5 +107,5 @@ assert.equal((await get('owner', '/dashboard/session')).status, 200);
 server.close();
 await db.client.close();
 try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
-console.log('PASS: role-based access (staff tickets-only, platform minimal/read-only, owner own-tenant only)');
+console.log('PASS: role-based access (staff tickets-only, platform full own business + logs, no cross-tenant users)');
 process.exit(0);
