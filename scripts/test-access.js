@@ -61,20 +61,28 @@ const post = (who, pathname, body = '') => fetch('http://localhost:4399' + pathn
   method: 'POST', headers: { cookie: cookies[who], 'content-type': 'application/x-www-form-urlencoded' }, body, redirect: 'manual',
 });
 
-// Staff: tickets only.
+// Staff: tickets only (read-only view of all business tickets; cannot manage technicians or assign).
 assert.match((await get('staff', '/dashboard')).headers.get('location'), /\/dashboard\/tickets/);
 assert.match((await get('staff', '/dashboard/logs')).headers.get('location'), /\/dashboard\/tickets/);
 assert.match((await get('staff', '/dashboard/team')).headers.get('location'), /\/dashboard\/tickets/);
+assert.match((await get('staff', '/dashboard/technicians')).headers.get('location'), /\/dashboard\/tickets/);
 assert.match((await get('staff', '/dashboard/session')).headers.get('location'), /\/dashboard\/tickets/);
 assert.match((await get('staff', '/dashboard/api-keys')).headers.get('location'), /\/dashboard\/tickets/);
 assert.match((await get('staff', '/docs')).headers.get('location'), /\/dashboard\/tickets/);
 assert.match((await get('staff', '/linker')).headers.get('location'), /\/dashboard\/tickets/);
 const staffTickets = await (await get('staff', '/dashboard/tickets')).text();
 assert.match(staffTickets, /Support Tickets/);
+assert.match(staffTickets, /Read-only/);
 assert.doesNotMatch(staffTickets, /System Logs|Team &amp; Users|WhatsApp Management|API Keys|Integration Docs/);
 assert.match(staffTickets, /TKT-A1B2C3D4/);
-assert.doesNotMatch(staffTickets, /TKT-B2C3D4E5/);
-assert.equal((await get('staff', '/dashboard/tickets/TKT-B2C3D4E5')).status, 302);
+assert.match(staffTickets, /TKT-B2C3D4E5/);
+const staffDetail = await (await get('staff', '/dashboard/tickets/TKT-B2C3D4E5')).text();
+assert.match(staffDetail, /Read-only access/);
+const staffAssignRes = await post('staff', '/dashboard/tickets/TKT-A1B2C3D4/assign', 'technician_id=fake');
+assert.equal(staffAssignRes.status, 302);
+assert.match(staffAssignRes.headers.get('location'), /Only%20owners/);
+assert.equal((await get('owner', '/dashboard/technicians')).status, 200);
+assert.equal((await get('platform', '/dashboard/technicians')).status, 200);
 
 // Platform admin: full access to own business + platform-wide logs, never other businesses' users.
 const platOverview = await (await get('platform', '/dashboard')).text();

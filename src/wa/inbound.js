@@ -11,6 +11,39 @@ import {
   useThisNumber,
 } from '../payments/flow.js';
 import { supportPageUrl } from '../messages/render.js';
+import { config } from '../config.js';
+import { notifyCustomerInbound } from '../tickets/notify.js';
+import { activeTokenForTicket } from '../tickets/tokens.js';
+
+/**
+ * Finds the newest open ticket for this customer phone (created from the
+ * support page) and threads their WhatsApp reply into it. Returns true when the
+ * message was consumed as a ticket reply.
+ */
+async function handleTicketReplyText({ tenantId, phone, raw }) {
+  const ticket = await one(
+    `SELECT * FROM tickets
+      WHERE tenant_id = ? AND customer_phone = ? AND status NOT IN ('resolved','closed')
+      ORDER BY created_at DESC LIMIT 1`,
+    [tenantId, phone],
+  );
+  if (!ticket) return false;
+  const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
+  if (!tenant) return false;
+  const tokenRow = await activeTokenForTicket(ticket.id);
+  const tokenUrl = tokenRow?.url || '';
+  await run(
+    `UPDATE tickets SET status = CASE WHEN status = 'new' THEN 'open' ELSE status END, updated_at = ? WHERE id = ?`,
+    [nowIso(), ticket.id],
+  );
+  await notifyCustomerInbound({
+    tenant,
+    ticket: { ...ticket, customer_phone: phone },
+    text: raw,
+    tokenUrl,
+  }).catch((error) => console.warn('[tickets] inbound relay failed:', error.message));
+  return true;
+}
 
 const PAYMENT_TYPES = ['invoice', 'expiry_reminder', 'suspended'];
 const ACTION_MAP = { pay_now: 'pay_now_clicked', cancel: 'cancel_clicked' };
@@ -141,6 +174,36 @@ export async function handleInbound({ sessionId, tenantId, msg }) {
     const alt = String(msg.key?.remoteJidAlt || '');
     if (alt.endsWith('@s.whatsapp.net')) remoteJid = alt;
   }
+  // Handle CLAIM TKT-XXXXXXXX inside the configured support group as well.
+  if (remoteJid.endsWith('@g.us')) {
+    const rawGroup = extractText(msg).trim();
+    const claimGroupMatch = /^CLAIM\s+(TKT-[A-Za-z0-9]{8})$/i.exec(rawGroup);
+    if (!claimGroupMatch) return;
+    const participantJid = String(msg.key?.participantAlt || msg.key?.participant || '');
+    const senderPhone = phoneFromJid(participantJid);
+    const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
+    if (!tenant || tenant.support_group_jid !== remoteJid) return;
+    const short = claimGroupMatch[1].slice(4).toLowerCase();
+    const ticket = await one(
+      `SELECT * FROM tickets WHERE tenant_id = ? AND id LIKE ? AND status NOT IN ('resolved','closed')`,
+      [tenantId, `${short}%`],
+    );
+    if (!ticket || ticket.assigned_technician_id) return;
+    const tech = senderPhone
+      ? await one(
+          `SELECT * FROM technicians WHERE tenant_id = ? AND whatsapp_phone = ? AND active = 1`,
+          [tenantId, senderPhone],
+        )
+      : null;
+    if (tech) {
+      const { assignTicket } = await import('../tickets/service.js');
+      await assignTicket({
+        tenantId, ticket, technicianId: tech.id, actor: `${tech.name} (WhatsApp group claim)`,
+        slaMinutes: ticket.sla_minutes || 60, isClaim: true,
+      });
+    }
+    return;
+  }
   if (!remoteJid.endsWith('@s.whatsapp.net')) {
     console.log(`[wa] inbound ignored (non-phone jid): ${remoteJid || '(none)'}`);
     return;
@@ -215,19 +278,63 @@ export async function handleInbound({ sessionId, tenantId, msg }) {
   // `SUPPORT` in chat sends the business's public support/ticket page link.
   if (/^support$/i.test(raw)) {
     const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
+    const prefilled = `${supportPageUrl(tenant)}?phone=${encodeURIComponent(phone)}`;
     await sendChatNotice({
       sessionId,
       phone,
       title: 'Support',
-      body: `Need help? Open your support page to raise a ticket:\n${supportPageUrl(tenant)}`,
+      body: `Need help? Open your support page to raise a ticket:\n${prefilled}`,
       footer: tenant?.business_name || tenant?.name || 'Whizpoint',
     });
     return;
   }
 
+  // A technician claiming a ticket from the group: "CLAIM TKT-XXXXXXXX".
+  const claimMatch = /^CLAIM\s+(TKT-[A-Za-z0-9]{8})$/i.exec(raw);
+  if (claimMatch) {
+    const short = claimMatch[1].slice(4).toLowerCase();
+    const ticket = await one(
+      `SELECT * FROM tickets WHERE tenant_id = ? AND id LIKE ? AND status NOT IN ('resolved','closed')`,
+      [tenantId, `${short}%`],
+    );
+    const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
+    if (ticket && !ticket.assigned_technician_id) {
+      const tech = await one(
+        `SELECT * FROM technicians WHERE tenant_id = ? AND whatsapp_phone = ? AND active = 1`,
+        [tenantId, phone],
+      );
+      if (tech) {
+        const { assignTicket } = await import('../tickets/service.js');
+        await assignTicket({
+          tenantId, ticket, technicianId: tech.id, actor: `${tech.name} (WhatsApp claim)`,
+          slaMinutes: ticket.sla_minutes || 60, isClaim: true,
+        });
+        await sendChatNotice({
+          sessionId, phone,
+          title: 'Ticket claimed',
+          body: `You have claimed ${claimMatch[1].toUpperCase()}. Check your WhatsApp for your private ticket link to update the customer.`,
+          footer: tenant?.business_name || 'Whizpoint',
+        });
+        return;
+      }
+      // A technician not in the directory gets the claim page instead.
+      await sendChatNotice({
+        sessionId, phone,
+        title: 'Claim ticket',
+        body: `Open this link to claim ${claimMatch[1].toUpperCase()}:\n${config.publicUrl}/claim/${claimMatch[1].toUpperCase()}`,
+        footer: tenant?.business_name || 'Whizpoint',
+      });
+      return;
+    }
+  }
+
   // If this chat is in the middle of a payment, a typed phone number starts the
   // STK push and CANCEL closes the flow.
   if (await handlePaymentText({ tenantId, sessionId, fromPhone: phone, text: raw })) return;
+
+  // Any other text from a customer with an open ticket threads into that ticket
+  // (technician + group are notified) instead of being silently dropped.
+  if (await handleTicketReplyText({ tenantId, phone, raw })) return;
 
   if (/^CANCEL$/i.test(raw)) {
     const message = await findMessageForPhone(tenantId, phone, null, false);

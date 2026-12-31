@@ -1676,13 +1676,49 @@ export function logsPage({ user, isPlatformAdmin, query }) {
   });
 }
 
+function ticketColorState(ticket) {
+  const status = String(ticket?.status || 'new');
+  if (status === 'resolved' || status === 'closed') {
+    return { key: 'green', label: 'Resolved', color: '#10b981', tint: '#ecfdf5', text: '#065f46' };
+  }
+  const hasAssignee = Boolean(ticket?.assigned_technician_id || ticket?.assigned_user_id);
+  if (!hasAssignee) {
+    return { key: 'red', label: 'Needs assignment', color: '#ef4444', tint: '#fef2f2', text: '#991b1b' };
+  }
+  if (ticket?.sla_due_at) {
+    const dueMs = new Date(ticket.sla_due_at).getTime();
+    if (Number.isFinite(dueMs)) {
+      const diff = dueMs - Date.now();
+      if (diff <= 0) {
+        return { key: 'amber', label: 'SLA overdue', color: '#f59e0b', tint: '#fffbeb', text: '#92400e' };
+      }
+      if (diff <= 30 * 60 * 1000) {
+        return { key: 'amber', label: 'Due soon', color: '#f59e0b', tint: '#fffbeb', text: '#92400e' };
+      }
+    }
+  }
+  return { key: 'blue', label: 'In progress', color: '#2563eb', tint: '#eff6ff', text: '#1e40af' };
+}
+
+function ticketAssigneeLabel(ticket) {
+  if (ticket?.technician_name) return ticket.technician_name;
+  if (ticket?.assignee_email) return ticket.assignee_email;
+  return 'Unassigned';
+}
+
 function technicianOptionsFor(technicians = [], staff = [], current = '') {
   const options = technicians && technicians.length ? technicians : staff;
   return (
     `<option value="">Unassigned</option>` +
     options
       .map((s) => {
-        const label = s.full_name ? `${s.full_name} (${s.email})` : s.email;
+        const label = s.whatsapp_phone
+          ? `${s.name} (${displayPhone(s.whatsapp_phone)})`
+          : s.name
+            ? s.name
+            : s.full_name
+              ? `${s.full_name} (${s.email})`
+              : s.email;
         return `<option value="${escapeHtml(s.id)}" ${current === s.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
       })
       .join('')
@@ -1698,10 +1734,44 @@ function ticketSlaOptions(selected = 60) {
     .join('');
 }
 
-export function ticketDetailPage({ user, ticket, technicians = [], staff = [], query }) {
+const TIMELINE_LABELS = {
+  created: 'Ticket created',
+  group_notified: 'Group alerted',
+  customer_confirmed: 'Customer confirmed',
+  assigned: 'Assigned',
+  claimed: 'Claimed',
+  unassigned: 'Unassigned',
+  technician_notified: 'Technician notified',
+  customer_notified: 'Customer notified',
+  group_assignment_notified: 'Group updated',
+  technician_reminder: 'Reminder sent',
+  sla_overdue: 'SLA overdue nudge',
+  reply_out: 'Reply sent',
+  reply_in: 'Customer replied',
+  group_reply_notified: 'Group reply update',
+  status_change: 'Status changed',
+  site_visit: 'Site visit',
+  resolved: 'Resolved',
+  csat: 'Customer rating',
+  notification_queued: 'Notification queued',
+};
+
+export function ticketDetailPage({
+  user,
+  ticket,
+  technicians = [],
+  staff = [],
+  events = [],
+  activeLink = null,
+  pendingNotifications = [],
+  canManageTickets = true,
+  query = {},
+}) {
   const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
   const url = `/dashboard/tickets/${encodeURIComponent(ref)}`;
   const tz = user.tenant.timezone;
+  const state = ticketColorState(ticket);
+  const currentTechId = ticket.assigned_technician_id || ticket.assigned_user_id || '';
   const statusBadge = badge(
     ticket.status === 'resolved' || ticket.status === 'closed' ? 'online' : ticket.status === 'new' ? 'sent' : 'muted',
     ticket.status.replace('_', ' '),
@@ -1710,6 +1780,69 @@ export function ticketDetailPage({ user, ticket, technicians = [], staff = [], q
     ticket.priority === 'urgent' || ticket.priority === 'high' ? 'failed' : ticket.priority === 'low' ? 'muted' : 'sent',
     ticket.priority,
   );
+  const csatBadge = ticket.csat
+    ? `<span class="pill" style="background:${ticket.csat === 'good' ? '#ecfdf3;color:#067647;border-color:#abefc6' : '#fffbeb;color:#92400e;border-color:#fde68a'}">${ticket.csat === 'good' ? '👍 Good rating' : '👎 Needs work'}</span>`
+    : '';
+  const retryBanner = pendingNotifications.length
+    ? `<div class="alert alert-warn" style="margin-bottom:14px">${pendingNotifications.length} WhatsApp notification${pendingNotifications.length === 1 ? '' : 's'} queued for retry (waiting for WhatsApp session to come online).</div>`
+    : '';
+  const timelineHtml = events.length
+    ? `<ul style="list-style:none;margin:0;padding:0;display:grid;gap:12px">${events
+        .map((ev) => {
+          const dotColor = ev.type === 'reply_in' ? '#2563eb' : ev.type === 'resolved' || ev.type === 'csat' ? '#10b981' : ev.type === 'sla_overdue' || ev.type === 'notification_queued' ? '#f59e0b' : '#64748b';
+          const label = TIMELINE_LABELS[ev.type] || String(ev.type || 'update').replace(/_/g, ' ');
+          return `<li style="position:relative;padding-left:20px;font-size:13px;line-height:1.5">
+            <span style="position:absolute;left:0;top:6px;width:9px;height:9px;border-radius:50%;background:${dotColor}"></span>
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <strong>${escapeHtml(label)}</strong>
+              <span class="muted" style="font-size:11.5px">${escapeHtml(fmtDate(ev.created_at, tz))}</span>
+            </div>
+            <div class="muted" style="font-size:12px">${escapeHtml(ev.actor || 'system')}</div>
+            ${ev.message ? `<div style="margin-top:3px;white-space:pre-wrap;color:#344054">${escapeHtml(ev.message)}</div>` : ''}
+          </li>`;
+        })
+        .join('')}</ul>`
+    : `<p class="muted" style="font-size:13px">No timeline activity recorded yet.</p>`;
+
+  const assignCard = canManageTickets
+    ? `<div class="card" style="margin-bottom:16px">
+        <div class="split" style="margin-bottom:6px">
+          <h3 style="margin:0">Assign &amp; update</h3>
+          <a class="muted" href="/dashboard/technicians" style="font-size:12px">Manage technicians &rarr;</a>
+        </div>
+        <p class="card-sub" style="margin-top:2px">Pick a technician and a response duration. Technician (with a no-login link), customer and support group are notified automatically.</p>
+        <form method="post" action="${escapeHtml(url)}/update" ${query.assign === '1' ? 'data-autofocus-assign="1"' : ''}>
+          <div class="field"><label for="assign-tech">Technician</label>
+            <select class="input" id="assign-tech" name="assigned_technician_id">${technicianOptionsFor(technicians, staff, currentTechId)}</select>
+            ${technicians.length === 0 ? `<div class="hint">No technicians yet. <a href="/dashboard/technicians">Add one (Name + WhatsApp number)</a>.</div>` : ''}
+          </div>
+          <div class="field"><label for="assign-duration">Response duration</label>
+            <select class="input" id="assign-duration" name="sla_minutes">${ticketSlaOptions(ticket.sla_minutes || 60)}</select>
+          </div>
+          <div class="grid grid-2">
+            <div class="field"><label>Status</label><select class="input" name="status">
+              ${['new', 'open', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${ticket.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
+            </select></div>
+            <div class="field"><label>Priority</label><select class="input" name="priority">
+              ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}" ${ticket.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
+            </select></div>
+          </div>
+          <button class="btn btn-primary" type="submit" style="margin-top:6px">Save &amp; notify</button>
+        </form>
+        ${query.assign === '1' ? `<script>document.getElementById('assign-tech')?.focus();</script>` : ''}
+      </div>`
+    : `<div class="card" style="margin-bottom:16px"><h3 style="margin-top:0">Read-only access</h3><p class="card-sub" style="margin:0">Only workspace owners and admins can assign technicians, change status, or send replies.</p></div>`;
+
+  const replyCard = canManageTickets
+    ? `<div class="card" style="margin-bottom:16px">
+        <h3 style="margin-top:0">Reply on WhatsApp</h3>
+        <p class="card-sub" style="margin-top:2px">Sends directly to ${escapeHtml(displayPhone(ticket.customer_phone || ''))} and logs to the timeline and group.</p>
+        <form method="post" action="${escapeHtml(url)}/reply">
+          <div class="field"><textarea class="input" name="reply" rows="4" required placeholder="Type your reply — it is sent to the customer on WhatsApp"></textarea></div>
+          <button class="btn btn-primary" type="submit">Send WhatsApp reply</button>
+        </form>
+      </div>`
+    : '';
 
   return layout({
     title: `${ref} · ${ticket.subject}`,
@@ -1717,21 +1850,26 @@ export function ticketDetailPage({ user, ticket, technicians = [], staff = [], q
     active: 'tickets',
     body: `
       ${flashFromQuery(query)}
-      <div class="split" style="margin-bottom:14px;flex-wrap:wrap">
-        <div>
-          <a class="muted" href="/dashboard/tickets" style="font-size:13px;text-decoration:none">&larr; All tickets</a>
-          <h2 style="margin:6px 0 4px">${escapeHtml(ticket.subject)}</h2>
-          <div class="btn-row" style="gap:8px;flex-wrap:wrap">
-            <span class="mono pill">${escapeHtml(ref)}</span>
-            ${statusBadge}
-            ${priorityBadge}
-            <span class="pill">${escapeHtml(ticket.category || 'general')}</span>
-            <span class="muted" style="font-size:13px">Received ${escapeHtml(fmtDate(ticket.created_at, tz))}</span>
+      ${retryBanner}
+      <div class="card" style="border-left:5px solid ${state.color};margin-bottom:16px;padding:16px 20px">
+        <div class="split" style="flex-wrap:wrap">
+          <div>
+            <a class="muted" href="/dashboard/tickets" style="font-size:13px;text-decoration:none">&larr; All tickets</a>
+            <h2 style="margin:6px 0 6px">${escapeHtml(ticket.subject)}</h2>
+            <div class="btn-row" style="gap:8px;flex-wrap:wrap">
+              <span class="mono pill">${escapeHtml(ref)}</span>
+              <span class="pill" style="background:${state.tint};color:${state.text};border-color:${state.color}44">${escapeHtml(state.label)}</span>
+              ${statusBadge}
+              ${priorityBadge}
+              <span class="pill">${escapeHtml(ticket.category || 'general')}</span>
+              ${csatBadge}
+              <span class="muted" style="font-size:12.5px">Received ${escapeHtml(fmtDate(ticket.created_at, tz))}</span>
+            </div>
           </div>
-        </div>
-        <div class="btn-row">
-          <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.message)}" data-label="Copy message">Copy message</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.customer_phone || '')}" data-label="Copy phone">Copy phone</button>
+          <div class="btn-row">
+            <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.message)}" data-label="Copy message">Copy message</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(ticket.customer_phone || '')}" data-label="Copy phone">Copy phone</button>
+          </div>
         </div>
       </div>
 
@@ -1749,48 +1887,37 @@ export function ticketDetailPage({ user, ticket, technicians = [], staff = [], q
             </div>
           </div>
 
+          ${replyCard}
+
           <div class="card">
-            <h3 style="margin-top:0">Reply on WhatsApp</h3>
-            <p class="card-sub" style="margin-top:2px">Sends directly to ${escapeHtml(displayPhone(ticket.customer_phone || ''))}.</p>
-            <form method="post" action="${escapeHtml(url)}/reply">
-              <div class="field"><textarea class="input" name="reply" rows="4" required placeholder="Type your reply — it is sent to the customer on WhatsApp"></textarea></div>
-              <button class="btn btn-primary" type="submit">Send WhatsApp reply</button>
-            </form>
+            <div class="split" style="margin-bottom:12px">
+              <h3 style="margin:0">Ticket timeline</h3>
+              <span class="pill">${events.length} event${events.length === 1 ? '' : 's'}</span>
+            </div>
+            ${timelineHtml}
           </div>
         </div>
 
         <div>
-          <div class="card" style="margin-bottom:16px">
-            <h3 style="margin-top:0">Assign &amp; update</h3>
-            <p class="card-sub" style="margin-top:2px">Pick a technician and a response duration. Customer and support group are notified automatically.</p>
-            <form method="post" action="${escapeHtml(url)}/update" ${query.assign === '1' ? 'data-autofocus-assign="1"' : ''}>
-              <div class="field"><label for="assign-tech">Technician</label>
-                <select class="input" id="assign-tech" name="assigned_user_id">${technicianOptionsFor(technicians, staff, ticket.assigned_user_id)}</select>
-              </div>
-              <div class="field"><label for="assign-duration">Response duration</label>
-                <select class="input" id="assign-duration" name="sla_minutes">${ticketSlaOptions(ticket.sla_minutes || 60)}</select>
-              </div>
-              <div class="grid grid-2">
-                <div class="field"><label>Status</label><select class="input" name="status">
-                  ${['new', 'open', 'in_progress', 'resolved', 'closed'].map((s) => `<option value="${s}" ${ticket.status === s ? 'selected' : ''}>${s.replace('_', ' ')}</option>`).join('')}
-                </select></div>
-                <div class="field"><label>Priority</label><select class="input" name="priority">
-                  ${['low', 'normal', 'high', 'urgent'].map((p) => `<option value="${p}" ${ticket.priority === p ? 'selected' : ''}>${p}</option>`).join('')}
-                </select></div>
-              </div>
-              <button class="btn btn-primary" type="submit" style="margin-top:6px">Save &amp; notify</button>
-            </form>
-            ${query.assign === '1' ? `<script>document.getElementById('assign-tech')?.focus();</script>` : ''}
-          </div>
+          ${assignCard}
 
           <div class="card">
             <h3 style="margin-top:0">Assignment details</h3>
-            <p style="margin:6px 0"><strong>Assigned to:</strong> ${escapeHtml(ticket.assignee_email || 'Unassigned')}</p>
+            <p style="margin:6px 0"><strong>Assigned to:</strong> ${escapeHtml(ticketAssigneeLabel(ticket))}${ticket.technician_phone ? ` <span class="mono muted">(${escapeHtml(displayPhone(ticket.technician_phone))})</span>` : ''}</p>
             <p style="margin:6px 0"><strong>Response target:</strong> ${ticket.sla_due_at ? `${escapeHtml(formatWhen(ticket.sla_due_at, tz))}${ticket.sla_minutes ? ` (${escapeHtml(formatDuration(ticket.sla_minutes))})` : ''}` : 'Not set'}</p>
             ${ticket.assigned_by ? `<p style="margin:6px 0"><strong>Assigned by:</strong> ${escapeHtml(ticket.assigned_by)}</p>` : ''}
-            <form method="post" action="${escapeHtml(url)}/delete" style="margin-top:14px" data-confirm="Delete this ticket? This cannot be undone." data-confirm-label="Delete ticket" data-confirm-danger="1">
+            ${ticket.confirmed_at ? `<p style="margin:6px 0"><strong>Customer confirmed:</strong> ${escapeHtml(formatWhen(ticket.confirmed_at, tz))}</p>` : ''}
+            ${ticket.resolved_at ? `<p style="margin:6px 0"><strong>Resolved:</strong> ${escapeHtml(formatWhen(ticket.resolved_at, tz))}</p>` : ''}
+            ${canManageTickets && activeLink?.url ? `<div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid var(--line)">
+              <div class="muted" style="font-size:11.5px;margin-bottom:6px">Technician no-login link (scoped to this ticket only)</div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(activeLink.url)}" data-label="Copy link">Copy link</button>
+                <a class="btn btn-ghost btn-sm" href="${escapeHtml(activeLink.url)}" target="_blank" rel="noreferrer">Open</a>
+              </div>
+            </div>` : ''}
+            ${canManageTickets ? `<form method="post" action="${escapeHtml(url)}/delete" style="margin-top:14px" data-confirm="Delete this ticket? This cannot be undone." data-confirm-label="Delete ticket" data-confirm-danger="1">
               <button class="btn btn-ghost btn-sm" type="submit">Delete ticket</button>
-            </form>
+            </form>` : ''}
           </div>
         </div>
       </div>
@@ -1798,38 +1925,106 @@ export function ticketDetailPage({ user, ticket, technicians = [], staff = [], q
   });
 }
 
-export function ticketsPage({ user, rows, staff, technicians = [], filters, stats, query, page, hasNext }) {
+export function ticketsPage({
+  user,
+  rows,
+  staff,
+  technicians = [],
+  filters,
+  stats,
+  canManageTickets = true,
+  query = {},
+  page = 1,
+  hasNext = false,
+}) {
+  const activeTab = filters.tab || 'all';
   const statusOptions = ['', 'new', 'open', 'in_progress', 'resolved', 'closed']
     .map((s) => `<option value="${s}" ${filters.status === s ? 'selected' : ''}>${s ? s.replace('_', ' ') : 'All statuses'}</option>`)
     .join('');
   const priorityOptions = ['', 'low', 'normal', 'high', 'urgent']
     .map((p) => `<option value="${p}" ${filters.priority === p ? 'selected' : ''}>${p ? p : 'All priorities'}</option>`)
     .join('');
-  const assigneeOptions = ['', '__unassigned', ...staff.map((s) => s.id)]
-    .map((id) => `<option value="${id}" ${filters.assignee === id ? 'selected' : ''}>${id === '' ? 'All assignees' : id === '__unassigned' ? 'Unassigned only' : escapeHtml(staff.find((s) => s.id === id)?.email || id)}</option>`)
+  const techList = technicians.length ? technicians : staff;
+  const assigneeOptions = ['', '__unassigned', ...techList.map((s) => s.id)]
+    .map((id) => {
+      if (id === '') return `<option value="" ${filters.assignee === '' ? 'selected' : ''}>All assignees</option>`;
+      if (id === '__unassigned') return `<option value="__unassigned" ${filters.assignee === '__unassigned' ? 'selected' : ''}>Unassigned only</option>`;
+      const found = techList.find((s) => s.id === id);
+      const label = found?.name || found?.full_name || found?.email || id;
+      return `<option value="${escapeHtml(id)}" ${filters.assignee === id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    })
     .join('');
+
+  const quickAssignForm = (ticket, ref) => {
+    if (!canManageTickets || ticket.status === 'resolved' || ticket.status === 'closed') {
+      return `<span>${escapeHtml(ticketAssigneeLabel(ticket))}</span>`;
+    }
+    const currentId = ticket.assigned_technician_id || '';
+    if (!technicians.length) {
+      return `<a href="/dashboard/technicians" class="muted" style="font-size:12px">+ Add technician</a>`;
+    }
+    const opts = `<option value="">Unassigned</option>` + technicians
+      .map((t) => `<option value="${escapeHtml(t.id)}" ${currentId === t.id ? 'selected' : ''}>${escapeHtml(t.name)}</option>`)
+      .join('');
+    return `<form method="post" action="/dashboard/tickets/${encodeURIComponent(ref)}/assign" style="display:flex;gap:6px;align-items:center" data-quick-assign>
+      <input type="hidden" name="return_to" value="/dashboard/tickets${activeTab !== 'all' ? `?tab=${encodeURIComponent(activeTab)}` : ''}" />
+      <select class="input" name="technician_id" style="padding:6px 28px 6px 8px;font-size:12px;min-width:130px" onchange="this.form.submit()" aria-label="Assign technician for ${escapeHtml(ref)}">${opts}</select>
+    </form>`;
+  };
 
   const rowsHtml = rows.length
     ? rows
-        .map(
-          (ticket) => {
-            const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
-            const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
-            return `<tr style="cursor:pointer" data-ticket-row="${escapeHtml(href)}">
+        .map((ticket) => {
+          const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
+          const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
+          const state = ticketColorState(ticket);
+          return `<tr style="cursor:pointer;border-left:4px solid ${state.color}" data-ticket-row="${escapeHtml(href)}">
             <td class="nowrap">${escapeHtml(fmtDate(ticket.created_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">${escapeHtml(ref)}</span></td>
             <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span></td>
-            <td><a href="${escapeHtml(href)}" style="font-weight:700;text-decoration:none"><strong>${escapeHtml(ticket.subject)}</strong></a><br /><span class="muted" style="font-size:12px">${escapeHtml(String(ticket.message || '').replace(/\s+/g, ' ').slice(0, 90))}${String(ticket.message || '').length > 90 ? '…' : ''}</span></td>
-            <td>${badge(ticket.priority === 'urgent' || ticket.priority === 'high' ? 'failed' : ticket.priority === 'low' ? 'muted' : 'sent', ticket.priority)}</td>
-            <td>${badge(ticket.status === 'resolved' || ticket.status === 'closed' ? 'online' : ticket.status === 'new' ? 'sent' : 'muted', ticket.status.replace('_', ' '))}</td>
-            <td>${escapeHtml(ticket.assignee_email || 'Unassigned')}${ticket.sla_due_at ? `<br /><span class="muted" style="font-size:11px">due ${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</span>` : ''}</td>
-            <td><a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a></td>
+            <td><a href="${escapeHtml(href)}" style="font-weight:700;text-decoration:none">${escapeHtml(ticket.subject)}</a><br /><span class="muted" style="font-size:12px">${escapeHtml(String(ticket.message || '').replace(/\s+/g, ' ').slice(0, 85))}${String(ticket.message || '').length > 85 ? '…' : ''}</span></td>
+            <td><span class="pill" style="background:${state.tint};color:${state.text};border-color:${state.color}44">${escapeHtml(state.label)}</span><br /><span class="muted" style="font-size:11px">${escapeHtml(ticket.status.replace('_', ' '))}${ticket.priority && ticket.priority !== 'normal' ? ` · ${escapeHtml(ticket.priority)}` : ''}</span></td>
+            <td>${quickAssignForm(ticket, ref)}${ticket.sla_due_at ? `<div class="muted" style="font-size:11px;margin-top:4px">due ${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</div>` : ''}</td>
+            <td class="right"><a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a></td>
           </tr>`;
-          },
-        )
+        })
         .join('')
-    : `<tr><td colspan="7"><div class="empty">No tickets match. Share your support page link from Settings and customers can raise tickets there.</div></td></tr>`;
+    : `<tr><td colspan="6"><div class="empty">No tickets match this filter. Share your support page link from Settings and customers can raise tickets there.</div></td></tr>`;
+
+  const cardsHtml = rows.length
+    ? rows
+        .map((ticket) => {
+          const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
+          const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
+          const state = ticketColorState(ticket);
+          return `<div class="tkt-card" style="border-left:5px solid ${state.color}">
+            <div class="split" style="margin-bottom:6px">
+              <span class="mono muted" style="font-size:11.5px">${escapeHtml(ref)} · ${escapeHtml(fmtAgo(ticket.created_at))}</span>
+              <span class="pill" style="background:${state.tint};color:${state.text};border-color:${state.color}44">${escapeHtml(state.label)}</span>
+            </div>
+            <a href="${escapeHtml(href)}" style="font-weight:800;font-size:15px;color:var(--ink);display:block;margin-bottom:4px">${escapeHtml(ticket.subject)}</a>
+            <div class="muted" style="font-size:12.5px;margin-bottom:8px">${escapeHtml(ticket.customer_name || 'Customer')} · <span class="mono">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span></div>
+            <div style="font-size:13px;color:#475467;margin-bottom:10px">${escapeHtml(String(ticket.message || '').replace(/\s+/g, ' ').slice(0, 110))}${String(ticket.message || '').length > 110 ? '…' : ''}</div>
+            <div class="split" style="gap:8px;align-items:center">
+              <div style="flex:1;min-width:140px">${quickAssignForm(ticket, ref)}</div>
+              <a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a>
+            </div>
+          </div>`;
+        })
+        .join('')
+    : `<div class="empty">No tickets match this filter.</div>`;
+
+  const tabLink = (key, label, count, dotColor) => {
+    const active = activeTab === key;
+    const href = key === 'all' ? '/dashboard/tickets' : `/dashboard/tickets?tab=${key}`;
+    return `<a href="${href}" class="tkt-tab${active ? ' active' : ''}">
+      <span style="width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block"></span>
+      <span>${label}</span>
+      <span class="tkt-tab-count">${count}</span>
+    </a>`;
+  };
 
   const baseParams = new URLSearchParams();
+  if (activeTab !== 'all') baseParams.set('tab', activeTab);
   if (filters.status) baseParams.set('status', filters.status);
   if (filters.priority) baseParams.set('priority', filters.priority);
   if (filters.assignee) baseParams.set('assignee', filters.assignee);
@@ -1837,32 +2032,68 @@ export function ticketsPage({ user, rows, staff, technicians = [], filters, stat
   prevQuery.set('page', String(Math.max(1, page - 1)));
   const nextQuery = new URLSearchParams(baseParams);
   nextQuery.set('page', String(page + 1));
-  const statCard = (label, value, hint) =>
-    `<div class="card" style="padding:16px"><div class="muted" style="font-size:12px">${label}</div><div style="font-size:26px;font-weight:800">${value}</div><div class="muted" style="font-size:12px">${hint}</div></div>`;
+
+  const statCard = (label, value, hint, color) =>
+    `<div class="card" style="padding:16px;border-top:3px solid ${color}"><div class="muted" style="font-size:12px">${label}</div><div style="font-size:26px;font-weight:800">${value}</div><div class="muted" style="font-size:12px">${hint}</div></div>`;
 
   return layout({
     title: 'Support Tickets',
     user,
     active: 'tickets',
     body: `
+      <style>
+        .tkt-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+        .tkt-tab{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;background:#fff;border:1px solid var(--line-strong);color:var(--ink-2);font-size:13px;font-weight:700;text-decoration:none}
+        .tkt-tab:hover{background:var(--blue-tint-2);border-color:#b9cdf7;text-decoration:none}
+        .tkt-tab.active{background:var(--blue-tint);border-color:var(--blue);color:var(--blue-ink)}
+        .tkt-tab-count{background:rgba(15,27,61,.08);padding:1px 7px;border-radius:999px;font-size:11.5px}
+        .tkt-tab.active .tkt-tab-count{background:rgba(29,78,216,.15)}
+        .tkt-cards{display:none;gap:12px}
+        .tkt-card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:var(--shadow-sm)}
+        .tkt-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+        .tkt-legend span{display:inline-flex;align-items:center;gap:5px}
+        .tkt-legend i{width:8px;height:8px;border-radius:50%;display:inline-block}
+        @media (max-width:860px){
+          .tkt-table-wrap{display:none}
+          .tkt-cards{display:grid}
+        }
+      </style>
       ${flashFromQuery(query)}
+      ${stats.pendingRetries ? `<div class="alert alert-warn">${stats.pendingRetries} ticket WhatsApp alert${stats.pendingRetries === 1 ? ' is' : 's are'} queued for retry while WhatsApp reconnects.</div>` : ''}
       <div class="split" style="margin-bottom:14px">
         <div>
           <h2 style="margin:0">Support Tickets</h2>
-          <p class="card-sub" style="margin:4px 0 0">Tickets raised by your customers on your public support page. Assign a technician with a response duration; the customer and your support WhatsApp group are notified automatically.</p>
+          <p class="card-sub" style="margin:4px 0 0">Colour-coded by urgency. Assign a technician in one click — technician, customer, and support group are updated on WhatsApp automatically.</p>
         </div>
-        <span class="pill">${staff.length} team member${staff.length === 1 ? '' : 's'}</span>
+        <div class="btn-row">
+          ${canManageTickets ? `<a class="btn btn-sm" href="/dashboard/technicians">Technicians (${technicians.length})</a>` : `<span class="pill">Read-only</span>`}
+        </div>
       </div>
 
       <div class="grid grid-4" style="margin-bottom:16px">
-        ${statCard('New tickets', stats.newCount, 'waiting to be picked up')}
-        ${statCard('In progress', stats.openCount, 'open or in progress')}
-        ${statCard('Unassigned', stats.unassigned, 'need an owner')}
-        ${statCard('Resolved / closed', stats.resolvedCount, 'all time')}
+        ${statCard('Unassigned', stats.unassigned, 'need action now', '#ef4444')}
+        ${statCard('Overdue / due soon', stats.overdue || 0, 'SLA at risk', '#f59e0b')}
+        ${statCard('In progress', stats.openCount, 'assigned & active', '#2563eb')}
+        ${statCard('Resolved / closed', stats.resolvedCount, 'completed', '#10b981')}
+      </div>
+
+      <div class="split" style="margin-bottom:10px;align-items:center">
+        <div class="tkt-tabs" style="margin-bottom:0">
+          ${tabLink('unassigned', 'Unassigned', stats.unassigned, '#ef4444')}
+          ${tabLink('overdue', 'Overdue / due soon', stats.overdue || 0, '#f59e0b')}
+          ${tabLink('all', 'All tickets', stats.total, '#2563eb')}
+        </div>
+        <div class="tkt-legend">
+          <span><i style="background:#ef4444"></i>Unassigned</span>
+          <span><i style="background:#f59e0b"></i>SLA overdue / soon</span>
+          <span><i style="background:#2563eb"></i>Assigned / active</span>
+          <span><i style="background:#10b981"></i>Resolved</span>
+        </div>
       </div>
 
       <div class="card" style="margin-bottom:16px">
         <form method="get" action="/dashboard/tickets">
+          ${activeTab !== 'all' ? `<input type="hidden" name="tab" value="${escapeHtml(activeTab)}" />` : ''}
           <div class="grid grid-4">
             <div class="field" style="margin:0"><label>Status</label><select class="input" name="status">${statusOptions}</select></div>
             <div class="field" style="margin:0"><label>Priority</label><select class="input" name="priority">${priorityOptions}</select></div>
@@ -1873,15 +2104,16 @@ export function ticketsPage({ user, rows, staff, technicians = [], filters, stat
       </div>
 
       <div class="card">
-        <div class="split"><div><h2>Tickets</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown · click any ticket to open it</p></div><span class="pill">${stats.total} total</span></div>
-        <div class="table-wrap" style="margin-top:12px"><table>
-          <thead><tr><th>Received</th><th>Customer</th><th>Ticket</th><th>Priority</th><th>Status</th><th>Assigned to</th><th></th></tr></thead>
+        <div class="split"><div><h2>Tickets</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown · click any ticket to open its timeline</p></div><span class="pill">${stats.total} total</span></div>
+        <div class="table-wrap tkt-table-wrap" style="margin-top:12px"><table>
+          <thead><tr><th>Received</th><th>Customer</th><th>Ticket</th><th>Status</th><th>Assigned to</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table></div>
+        <div class="tkt-cards" style="margin-top:12px">${cardsHtml}</div>
         <script>
           document.querySelectorAll('[data-ticket-row]').forEach(function (row) {
             row.addEventListener('click', function (event) {
-              if (event.target.closest('a, button, input, select, textarea')) return;
+              if (event.target.closest('a, button, input, select, textarea, form')) return;
               window.location.href = row.dataset.ticketRow;
             });
           });

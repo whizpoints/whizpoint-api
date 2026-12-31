@@ -1,7 +1,11 @@
 /**
- * Isolated check for support-group notifications, technician assignment and
- * the WhatsApp Management / Team / Tickets pages. Uses a throwaway SQLite file
- * and stubs the Baileys socket; no live WhatsApp messages are sent.
+ * Isolated end-to-end check for the upgraded support experience:
+ *  - public support page (two-column branded, chips, pre-fill, sticky mobile CTA)
+ *  - customer confirmation + group alert + offline retry queue
+ *  - lightweight technicians directory (name + WhatsApp number only) + legacy migration
+ *  - 3-way assignment + hashed/encrypted no-login technician token + revocation
+ *  - colour-coded tickets board, quick-filter tabs, one-click assign, mobile cards
+ *  - ticket timeline, quick status/reply updates, and one-tap CSAT rating
  *
  *   npm run test:tickets
  */
@@ -13,20 +17,49 @@ import path from 'node:path';
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-tickets-'));
 process.env.TURSO_DATABASE_URL = `file:${path.join(tmpDir, 'test.db')}`;
 process.env.TURSO_AUTH_TOKEN = '';
+process.env.WHATSAPP_WORKER = 'off';
 
-const { initDb, one, run, client } = await import('../src/db.js');
+const { initDb, one, all, run, client } = await import('../src/db.js');
 const { manager } = await import('../src/wa/manager.js');
-const { notifyGroupNewTicket, notifyTicketAssigned, ticketRef, formatDuration } = await import('../src/tickets/notify.js');
-const { sessionPage, ticketsPage, ticketDetailPage, teamPage } = await import('../src/views/pages.js');
+const { config } = await import('../src/config.js');
+const {
+  notifyGroupNewTicket,
+  notifyCustomerTicketReceived,
+  ticketRef,
+  formatDuration,
+} = await import('../src/tickets/notify.js');
+const {
+  listTechnicians,
+  createTechnician,
+  updateTechnician,
+  deleteTechnician,
+} = await import('../src/tickets/technicians.js');
+const {
+  assignTicket,
+  sendTicketReply,
+  setTicketStatus,
+  recordCsat,
+  csatUrlFor,
+} = await import('../src/tickets/service.js');
+const { resolveTicketToken, activeTokenForTicket } = await import('../src/tickets/tokens.js');
+const { ticketEvents } = await import('../src/tickets/timeline.js');
+const { processReminders } = await import('../src/tickets/worker.js');
+const { supportPage } = await import('../src/views/support.js');
+const { techniciansPage } = await import('../src/views/technicians-admin.js');
+const { technicianTicketPage, technicianClaimedPage, csatPage } = await import('../src/views/technician.js');
+const { sessionPage, ticketsPage, ticketDetailPage } = await import('../src/views/pages.js');
 
 await initDb();
 
 const tenantId = 't_TESTTENANT01';
 const sessionId = 'sess_TEST01';
 const stamp = new Date().toISOString();
+const groupJid = '123456789-123456@g.us';
+
 await run(
-  `INSERT INTO tenants (id, name, business_name, timezone, created_at) VALUES (?, ?, ?, ?, ?)`,
-  [tenantId, 'Test ISP', 'Test ISP', 'Africa/Nairobi', stamp],
+  `INSERT INTO tenants (id, name, business_name, timezone, support_group_jid, support_group_name, support_group_session_id, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  [tenantId, 'Test ISP', 'Test ISP', 'Africa/Nairobi', groupJid, 'ISP Support Team', sessionId, stamp],
 );
 await run(
   `INSERT INTO wa_sessions (id, tenant_id, phone, status, created_at, updated_at)
@@ -36,24 +69,40 @@ await run(
 await run(
   `INSERT INTO wa_groups (session_id, jid, subject, participant_count, updated_at)
    VALUES (?, ?, ?, ?, ?)`,
-  [sessionId, '123456789-123456@g.us', 'ISP Support Team', 4, new Date().toISOString()],
+  [sessionId, groupJid, 'ISP Support Team', 4, stamp],
 );
+// Legacy technician login user should migrate automatically on initDb().
 await run(
   `INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, is_technician, created_at)
    VALUES (?, ?, ?, ?, 'test-hash', 'staff', 1, ?)`,
   ['u_TECH01', tenantId, 'jane@example.com', 'Jane Wanjiku', stamp],
 );
+await run(
+  `INSERT INTO tickets (id, tenant_id, customer_name, customer_phone, subject, category, message, status, priority, assigned_user_id, created_at, updated_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 'u_TECH01', ?, ?)`,
+  ['legacy0000000001', tenantId, 'Legacy Customer', '254700111222', 'Legacy issue', 'connection', 'Migrated assignment check.', stamp, stamp],
+);
+await initDb();
+const migrated = await one(`SELECT * FROM technicians WHERE legacy_user_id = 'u_TECH01'`);
+assert.ok(migrated, 'Legacy is_technician user should migrate into technicians table');
+const migratedTicket = await one(`SELECT * FROM tickets WHERE id = 'legacy0000000001'`);
+assert.equal(migratedTicket.assigned_technician_id, migrated.id);
 
-const groupJid = '123456789-123456@g.us';
-await run(`UPDATE tenants SET support_group_jid = ?, support_group_name = ?, support_group_session_id = ? WHERE id = ?`, [
-  groupJid,
-  'ISP Support Team',
-  sessionId,
-  tenantId,
-]);
+// Lightweight technician CRUD & phone normalisation.
+const techARes = await createTechnician({ tenantId, name: 'Kelvin Ochieng', whatsappPhone: '0740 841 168', actor: 'owner@test.com' });
+assert.equal(techARes.ok, true);
+assert.equal(techARes.technician.whatsapp_phone, '254740841168');
+const dupRes = await createTechnician({ tenantId, name: 'Duplicate Tech', whatsappPhone: '+254740841168', actor: 'owner@test.com' });
+assert.equal(dupRes.ok, false);
+const techBRes = await createTechnician({ tenantId, name: 'Mary Njeri', whatsappPhone: '0711 222 333', actor: 'owner@test.com' });
+assert.equal(techBRes.ok, true);
+const updRes = await updateTechnician({ tenantId, id: techARes.technician.id, name: 'Kelvin O.', whatsappPhone: '0740841168', actor: 'owner@test.com' });
+assert.equal(updRes.ok, true);
+assert.equal(updRes.technician.name, 'Kelvin O.');
 
 const sent = [];
-manager.statusOf = () => 'online';
+let waOnline = true;
+manager.statusOf = () => (waOnline ? 'online' : 'offline');
 manager.sendRendered = async (sid, target, rendered) => {
   sent.push({ sid, target, rendered });
   return `WAID-${sent.length}`;
@@ -73,138 +122,261 @@ const ticket = {
   message: 'My internet is down and I cannot log in to the customer portal.',
   status: 'new',
   priority: 'normal',
-  created_at: new Date().toISOString(),
+  created_at: stamp,
 };
+await run(
+  `INSERT INTO tickets (id, tenant_id, customer_name, customer_phone, subject, category, message, status, priority, source, created_at, updated_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 'support_page', ?, ?)`,
+  [ticket.id, tenantId, ticket.customer_name, ticket.customer_phone, ticket.subject, ticket.category, ticket.message, stamp, stamp],
+);
 
 assert.equal(ticketRef(ticket), 'TKT-A1B2C3D4');
 assert.equal(formatDuration(60), '1 hour');
 assert.equal(formatDuration(1440), '24 hours');
 
 const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
-const newResult = await notifyGroupNewTicket({ tenant, ticket });
-assert.equal(newResult.sent, true);
-const groupMsg = sent.at(-1);
-assert.equal(groupMsg.target, groupJid);
+
+// Offline notification logging & retry queue.
+waOnline = false;
+const offGroup = await notifyGroupNewTicket({ tenant, ticket });
+const offCust = await notifyCustomerTicketReceived({ tenant, ticket });
+assert.equal(offGroup.reason, 'session_offline');
+assert.equal(offCust.reason, 'session_offline');
+const pendingRows = await all(`SELECT * FROM ticket_notifications WHERE ticket_id = ? AND sent_at IS NULL`, [ticket.id]);
+assert.equal(pendingRows.length, 2, 'Both offline alerts should be queued for retry');
+
+// Coming back online retries both queued alerts automatically.
+waOnline = true;
+await processReminders();
+const remainingPending = await all(`SELECT * FROM ticket_notifications WHERE ticket_id = ? AND sent_at IS NULL`, [ticket.id]);
+assert.equal(remainingPending.length, 0, 'Queued notifications should clear after retry');
+const groupMsg = sent.find((m) => m.target === groupJid);
+const confirmMsg = sent.find((m) => m.target === '254740841168');
+assert.ok(groupMsg && confirmMsg);
 assert.match(groupMsg.rendered.body, /TKT-A1B2C3D4/);
-assert.match(groupMsg.rendered.body, /Josphat Mburu/);
-assert.match(groupMsg.rendered.body, /No connection since morning/);
 assert.deepEqual(
   groupMsg.rendered.buttons.map((b) => b.text),
-  ['View Ticket', 'Assign Technician', 'Copy Phone'],
+  ['View Ticket', 'Claim Ticket', 'Copy Phone'],
 );
-const { config } = await import('../src/config.js');
 assert.equal(groupMsg.rendered.buttons[0].url, `${config.publicUrl}/dashboard/tickets/TKT-A1B2C3D4`);
-assert.equal(groupMsg.rendered.buttons[1].url, `${config.publicUrl}/dashboard/tickets/TKT-A1B2C3D4?assign=1`);
 assert.equal(groupMsg.rendered.buttons[2].code, '254740841168');
+assert.match(confirmMsg.rendered.body, /TICKET RECEIVED/);
+assert.match(confirmMsg.rendered.body, /TKT-A1B2C3D4/);
+const confirmedTicket = await one(`SELECT confirmed_at FROM tickets WHERE id = ?`, [ticket.id]);
+assert.ok(confirmedTicket.confirmed_at);
 
-const dueAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-const assignResult = await notifyTicketAssigned({
-  tenant,
+// 3-way assignment: technician (no-login link) + customer + group.
+sent.length = 0;
+const assignA = await assignTicket({
+  tenantId,
   ticket,
-  assignee: { id: 'u_TECH01', email: 'jane@example.com', full_name: 'Jane Wanjiku' },
+  technicianId: techARes.technician.id,
   actor: 'admin@whizpoint.app',
   slaMinutes: 120,
-  dueAt,
 });
-assert.deepEqual(assignResult, { customer: true, group: true });
-const customerMsg = sent.at(-2);
-const assignGroupMsg = sent.at(-1);
-assert.equal(customerMsg.target, '254740841168');
-assert.match(customerMsg.rendered.body, /Jane Wanjiku/);
-assert.match(customerMsg.rendered.body, /2 hours/);
-assert.equal(assignGroupMsg.target, groupJid);
-assert.match(assignGroupMsg.rendered.body, /Jane Wanjiku/);
-assert.match(assignGroupMsg.rendered.body, /admin@whizpoint.app/);
-assert.match(assignGroupMsg.rendered.body, /2 hours/);
+assert.equal(assignA.ok, true);
+assert.deepEqual(assignA.results, { technician: true, customer: true, group: true });
+assert.equal(sent.length, 3);
+assert.equal(sent[0].target, '254740841168'); // tech A
+assert.match(sent[0].rendered.body, /TICKET ASSIGNED TO YOU/);
+assert.match(sent[0].rendered.buttons[0].url, /\/t\//);
+assert.match(sent[1].rendered.body, /Kelvin O\./); // customer
+assert.match(sent[1].rendered.body, /2 hours/);
+assert.equal(sent[2].target, groupJid); // group
+assert.match(sent[2].rendered.body, /Kelvin O\./);
+assert.match(sent[2].rendered.body, /admin@whizpoint\.app/);
 
-// Opt-outs are respected.
-await run(`UPDATE tenants SET group_ticket_notify = 0, group_assign_notify = 0, ticket_reveal_technician = 0 WHERE id = ?`, [tenantId]);
-const optedOutTenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
-assert.equal((await notifyGroupNewTicket({ tenant: optedOutTenant, ticket })).reason, 'no_group');
-sent.length = 0;
-await notifyTicketAssigned({
-  tenant: optedOutTenant,
+// Verify token is stored hashed + encrypted (no plaintext raw_token).
+const tokenRow = await one(`SELECT * FROM ticket_access_tokens WHERE ticket_id = ? AND revoked_at IS NULL`, [ticket.id]);
+assert.equal(tokenRow.raw_token, null, 'Plaintext raw_token must not be stored');
+assert.ok(tokenRow.token_cipher && tokenRow.token_hash);
+const activeLink = await activeTokenForTicket(ticket.id);
+assert.equal(activeLink.url, assignA.url);
+
+// Resolving the token works; reassigning revokes the old token.
+const resolvedA = await resolveTicketToken(assignA.token);
+assert.ok(!resolvedA.error && resolvedA.ticket.id === ticket.id);
+
+const assignB = await assignTicket({
+  tenantId,
   ticket,
-  assignee: { email: 'jane@example.com', full_name: 'Jane Wanjiku' },
+  technicianId: techBRes.technician.id,
   actor: 'admin@whizpoint.app',
   slaMinutes: 60,
-  dueAt,
 });
-assert.equal(sent.length, 1);
-assert.equal(sent[0].target, '254740841168');
-assert.doesNotMatch(sent[0].rendered.body, /Jane Wanjiku/);
+assert.equal(assignB.ok, true);
+const oldResolved = await resolveTicketToken(assignA.token);
+assert.equal(oldResolved.error, 'revoked', 'Previous technician token must be revoked on reassignment');
 
+// Expired token is rejected.
+await run(`UPDATE ticket_access_tokens SET expires_at = ? WHERE ticket_id = ? AND revoked_at IS NULL`, [
+  new Date(Date.now() - 60_000).toISOString(),
+  ticket.id,
+]);
+assert.equal((await resolveTicketToken(assignB.token)).error, 'expired');
+await run(`UPDATE ticket_access_tokens SET expires_at = ? WHERE ticket_id = ? AND revoked_at IS NULL`, [
+  new Date(Date.now() + 3600_000).toISOString(),
+  ticket.id,
+]);
+
+// Reply + resolve flow generates valid CSAT URL (no undefined ticket id!) and revokes active token.
+const currentTicket = await one(`SELECT * FROM tickets WHERE id = ?`, [ticket.id]);
+sent.length = 0;
+const replyRes = await sendTicketReply({
+  tenantId,
+  ticket: currentTicket,
+  text: 'I am on my way now.',
+  actor: 'Mary Njeri',
+  technician: techBRes.technician,
+});
+assert.equal(replyRes.ok, true);
+assert.match(sent[0].text, /on my way now/);
+
+sent.length = 0;
+const resolveRes = await setTicketStatus({
+  tenantId,
+  ticket: await one(`SELECT * FROM tickets WHERE id = ?`, [ticket.id]),
+  status: 'resolved',
+  actor: 'Mary Njeri',
+  technician: techBRes.technician,
+});
+assert.equal(resolveRes.ok, true);
+assert.equal((await resolveTicketToken(assignB.token)).error, 'resolved');
+const resolvedTicket = await one(`SELECT * FROM tickets WHERE id = ?`, [ticket.id]);
+assert.ok(resolvedTicket.csat_token && resolvedTicket.resolved_at);
+const csatUrl = csatUrlFor(resolvedTicket);
+assert.doesNotMatch(csatUrl, /undefined/);
+assert.match(csatUrl, new RegExp(`/csat/${ticket.id}/`));
+const custResolveMsg = sent.find((m) => m.target === '254740841168');
+assert.ok(custResolveMsg.rendered.buttons[0].url.includes('?rating=good'));
+
+// CSAT works once and blocks duplicate voting.
+const csat1 = await recordCsat({ ticketId: ticket.id, token: resolvedTicket.csat_token, rating: 'good' });
+assert.equal(csat1.ok, true);
+const csat2 = await recordCsat({ ticketId: ticket.id, token: resolvedTicket.csat_token, rating: 'bad' });
+assert.equal(csat2.ok, false);
+
+// Deleting a technician soft-deletes and revokes their links.
+assert.equal((await deleteTechnician({ tenantId, id: techARes.technician.id, actor: 'owner@test.com' })).ok, true);
+const activeTechs = await listTechnicians(tenantId);
+assert.ok(!activeTechs.some((t) => t.id === techARes.technician.id));
+
+// Timeline recorded events.
+const events = await ticketEvents(ticket.id, 100);
+assert.ok(events.length >= 6, `Expected rich timeline, got ${events.length}`);
+
+// Opt-out flags respected on assignment.
+await run(`UPDATE tenants SET group_assign_notify = 0, ticket_reveal_technician = 0 WHERE id = ?`, [tenantId]);
+const optedOutTenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
+sent.length = 0;
+await (await import('../src/tickets/notify.js')).notifyTicketAssigned({
+  tenant: optedOutTenant,
+  ticket: { ...ticket, status: 'open' },
+  technician: techBRes.technician,
+  actor: 'admin@whizpoint.app',
+  slaMinutes: 60,
+  dueAt: new Date(Date.now() + 3600_000).toISOString(),
+  tokenUrl: `${config.publicUrl}/t/sample`,
+});
+const optCust = sent.find((m) => m.target === '254740841168');
+assert.doesNotMatch(optCust.rendered.body, /Mary Njeri/);
+assert.ok(!sent.some((m) => m.target === groupJid));
+
+// Render checks across all views.
 const user = {
   id: 'u_OWNER01',
   userId: 'u_OWNER01',
   email: 'admin@whizpoint.app',
+  role: 'owner',
   tenantId,
   tenant: { id: tenantId, name: 'Test ISP', businessName: 'Test ISP', timezone: 'Africa/Nairobi' },
 };
 
+const supportHtml = supportPage({ tenant, values: { customer_phone: '0740841168', customer_name: 'Amina' } });
+assert.match(supportHtml, /value="0740841168"/);
+assert.match(supportHtml, /value="Amina"/);
+assert.match(supportHtml, /chip/);
+assert.match(supportHtml, /cta-bar/);
+assert.match(supportHtml, /inline-err/);
+
+const techsHtml = techniciansPage({ user, technicians: activeTechs, counts: { [techBRes.technician.id]: 1 }, query: {} });
+assert.match(techsHtml, /Add technician/);
+assert.match(techsHtml, /Mary Njeri/);
+assert.doesNotMatch(techsHtml, /name="password"/);
+
+const techLinkHtml = technicianTicketPage({
+  tenant,
+  ticket: { ...ticket, status: 'open' },
+  technician: techBRes.technician,
+  events,
+  query: {},
+  url: `${config.publicUrl}/t/abc`,
+});
+assert.match(techLinkHtml, /method="post" action="[^"]+\/resolve"/);
+assert.match(techLinkHtml, /On my way/);
+assert.match(techLinkHtml, /Need account number/);
+
+const claimedHtml = technicianClaimedPage({ tenant, ticket, technician: techBRes.technician, tokenUrl: `${config.publicUrl}/t/abc` });
+assert.match(claimedHtml, /claimed/);
+
+const csatHtml = csatPage({ tenant, ticket: { ...resolvedTicket, technician_name: 'Mary Njeri' }, rating: null });
+assert.match(csatHtml, /Good/);
+
 const sessionHtml = sessionPage({
   user,
-  sessions: await import('../src/db.js').then((db) => db.all(`SELECT * FROM wa_sessions WHERE tenant_id = ?`, [tenantId])),
+  sessions: await all(`SELECT * FROM wa_sessions WHERE tenant_id = ?`, [tenantId]),
   events: [],
-  groups: await import('../src/db.js').then((db) => db.all(`SELECT * FROM wa_groups WHERE session_id = ?`, [sessionId])),
+  groups: await all(`SELECT * FROM wa_groups WHERE session_id = ?`, [sessionId]),
   groupSettings: optedOutTenant,
   query: {},
   workerEnabled: false,
 });
 assert.match(sessionHtml, /WhatsApp Management/);
 assert.match(sessionHtml, /ISP Support Team/);
-assert.match(sessionHtml, /123456789-123456@g\.us/);
 
+const dueSoon = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 const ticketsHtml = ticketsPage({
   user,
-  rows: [{ ...ticket, assignee_email: 'jane@example.com', sla_due_at: dueAt, sla_minutes: 120 }],
-  staff: [{ id: 'u_TECH01', email: 'jane@example.com' }],
-  technicians: [{ id: 'u_TECH01', email: 'jane@example.com', full_name: 'Jane Wanjiku' }],
-  filters: { status: '', priority: '', assignee: '' },
-  stats: { total: 1, newCount: 1, openCount: 0, resolvedCount: 0, unassigned: 0 },
+  rows: [
+    { ...ticket, status: 'new', assigned_technician_id: null },
+    { ...ticket, id: 'b2b2b2b2b2b2b2b2', status: 'open', assigned_technician_id: techBRes.technician.id, technician_name: 'Mary Njeri', sla_due_at: dueSoon },
+  ],
+  staff: [],
+  technicians: activeTechs,
+  filters: { status: '', priority: '', assignee: '', tab: 'all' },
+  stats: { total: 2, newCount: 1, openCount: 1, resolvedCount: 0, unassigned: 1, overdue: 1 },
+  canManageTickets: true,
   query: {},
   page: 1,
   hasNext: false,
 });
-assert.match(ticketsHtml, /href="\/dashboard\/tickets\/TKT-A1B2C3D4"/);
-assert.match(ticketsHtml, /Open &rarr;/);
-assert.doesNotMatch(ticketsHtml, /<details/);
+assert.match(ticketsHtml, /#ef4444/); // red bar
+assert.match(ticketsHtml, /#f59e0b/); // amber bar
+assert.match(ticketsHtml, /Unassigned/);
+assert.match(ticketsHtml, /Overdue \/ due soon/);
+assert.match(ticketsHtml, /tkt-cards/); // mobile card view
+assert.match(ticketsHtml, /\/dashboard\/technicians/);
+assert.match(ticketsHtml, /\/assign/);
 
 const detailHtml = ticketDetailPage({
   user,
-  ticket: { ...ticket, assignee_email: 'jane@example.com', sla_due_at: dueAt, sla_minutes: 120 },
-  staff: [{ id: 'u_TECH01', email: 'jane@example.com' }],
-  technicians: [{ id: 'u_TECH01', email: 'jane@example.com', full_name: 'Jane Wanjiku' }],
+  ticket: { ...csat1.ticket, technician_name: 'Mary Njeri', technician_phone: '254711222333' },
+  technicians: activeTechs,
+  staff: [],
+  events,
+  activeLink,
+  canManageTickets: true,
   query: { assign: '1' },
 });
-assert.match(detailHtml, /Customer message/);
-assert.match(detailHtml, /My internet is down and I cannot log in to the customer portal\./);
-assert.match(detailHtml, /Assign &amp; update/);
-assert.match(detailHtml, /Jane Wanjiku \(jane@example\.com\)/);
-assert.match(detailHtml, /Response duration/);
-assert.match(detailHtml, /action="\/dashboard\/tickets\/TKT-A1B2C3D4\/update"/);
-assert.match(detailHtml, /action="\/dashboard\/tickets\/TKT-A1B2C3D4\/reply"/);
-
-const teamHtml = teamPage({
-  user,
-  users: [
-    {
-      id: 'u_TECH01', tenant_id: tenantId, email: 'jane@example.com', full_name: 'Jane Wanjiku',
-      role: 'staff', is_admin: 0, is_suspended: 0, is_technician: 1, created_at: new Date().toISOString(),
-    },
-  ],
-  tenants: [],
-  isPlatformAdmin: false,
-  revealReset: null,
-  query: {},
-});
-assert.match(teamHtml, /Register as technician|Remove technician/);
-assert.match(teamHtml, /technician/);
+assert.match(detailHtml, /Ticket timeline/);
+assert.match(detailHtml, /Mary Njeri/);
+assert.match(detailHtml, /Copy link/);
+assert.match(detailHtml, /Good rating/);
 
 await client.close();
 try {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 } catch {
-  // SQLite file handle can linger briefly on Windows; temp dir is disposable.
+  // Windows SQLite handle cleanup
 }
-console.log('PASS: support tickets / WhatsApp group notifications (all checks passed)');
+console.log('PASS: upgraded support experience (all checks passed)');

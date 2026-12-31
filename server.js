@@ -34,10 +34,34 @@ import { manager } from './src/wa/manager.js';
 import { startDispatcher, stopDispatcher } from './src/messages/dispatcher.js';
 import { startWebhookWorker, stopWebhookWorker } from './src/webhooks.js';
 import { startLinkerCleanup } from './src/wa/linker.js';
+import { startTicketWorker, stopTicketWorker } from './src/tickets/worker.js';
 import { sendTicketNotificationEmail, sendEmail, isEmailConfigured } from './src/email.js';
-import { notifyGroupNewTicket } from './src/tickets/notify.js';
+import { notifyGroupNewTicket, notifyCustomerTicketReceived, ticketRef } from './src/tickets/notify.js';
+import { listTechnicians } from './src/tickets/technicians.js';
+import { resolveTicketToken, revokeTicketTokens } from './src/tickets/tokens.js';
+import { assignTicket, sendTicketReply, setTicketStatus, recordCsat, csatUrlFor } from './src/tickets/service.js';
+import { ticketEvents, recordTicketEvent } from './src/tickets/timeline.js';
+import {
+  technicianTicketPage,
+  technicianTicketDonePage,
+  technicianClaimedPage,
+  technicianTicketNotFoundPage,
+  technicianClaimPage,
+  csatPage,
+} from './src/views/technician.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Short-lived in-memory tokens for the group "Claim Ticket" confirmation step.
+const claimTokens = new Map();
+
+function rateLimitMiddleware(prefix, max = 30, windowMs = 60 * 1000) {
+  return (req, res, next) => {
+    const limiter = rateLimit(`${prefix}:${clientIp(req)}`, max, windowMs);
+    if (limiter.allowed) return next();
+    return res.status(429).send(technicianTicketNotFoundPage({ tenant: null, reason: 'rate_limited' }));
+  };
+}
 
 function safeNext(value) {
   const next = String(value || '');
@@ -196,7 +220,15 @@ export function buildApp() {
       const tenant = await resolveSupportTenant(req.params.slug);
       if (!tenant) return res.status(404).send(supportNotFoundPage());
       const ticketRef = req.query.sent ? String(req.query.sent).slice(0, 40) : null;
-      return res.send(supportPage({ tenant, ticketRef }));
+      const values = {
+        customer_name: String(req.query.name || '').trim().slice(0, 120),
+        customer_phone: String(req.query.phone || '').trim().slice(0, 40),
+        customer_email: String(req.query.email || '').trim().slice(0, 160),
+        category: String(req.query.category || '').trim(),
+        subject: String(req.query.subject || '').trim().slice(0, 200),
+        message: String(req.query.message || '').trim().slice(0, 4000),
+      };
+      return res.send(supportPage({ tenant, values, ticketRef }));
     }),
   );
 
@@ -223,30 +255,224 @@ export function buildApp() {
       if (values.customer_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.customer_email)) {
         return fail('That email address doesn’t look right — fix it or leave it blank.');
       }
-      if (!values.subject) return fail('Please add a short subject.');
       if (!values.message) return fail('Please describe what you need help with.');
       const category = ['general', 'billing', 'connection', 'account', 'other'].includes(values.category)
         ? values.category
         : 'general';
+      const subject = values.subject || (category === 'connection' ? 'Connection issue' : category === 'billing' ? 'Billing enquiry' : 'Support request');
       const id = newId();
       await run(
         `INSERT INTO tickets
-           (id, tenant_id, customer_name, customer_phone, customer_email, subject, category, message, status, priority, assigned_user_id, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', 'normal', NULL, 'support_page', ?, ?)`,
+           (id, tenant_id, customer_name, customer_phone, customer_email, subject, category, message, status, priority, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', 'normal', 'support_page', ?, ?)`,
         [
           id, tenant.id, values.customer_name, phone, values.customer_email || null,
-          values.subject, category, values.message, nowIso(), nowIso(),
+          subject, category, values.message, nowIso(), nowIso(),
         ],
       );
-      const ticketRef = `TKT-${id.slice(0, 8).toUpperCase()}`;
-      const ticket = { id, ...values, customer_phone: phone, category, created_at: nowIso() };
-      sendTicketNotificationEmail({ tenant, ticket, ticketRef }).catch(() => {});
+      const ref = `TKT-${id.slice(0, 8).toUpperCase()}`;
+      const ticket = { id, ...values, subject, customer_phone: phone, category, created_at: nowIso() };
+      await recordTicketEvent({ tenantId: tenant.id, ticketId: id, type: 'created', actor: 'customer', message: values.message });
+      sendTicketNotificationEmail({ tenant, ticket, ticketRef: ref }).catch(() => {});
       notifyGroupNewTicket({ tenant, ticket }).catch((error) => {
         console.warn('[tickets] group notification failed:', error.message);
       });
-      return res.redirect(`/support/${encodeURIComponent(req.params.slug)}?sent=${encodeURIComponent(ticketRef)}`);
+      notifyCustomerTicketReceived({ tenant, ticket }).catch((error) => {
+        console.warn('[tickets] customer confirmation failed:', error.message);
+      });
+      return res.redirect(`/support/${encodeURIComponent(req.params.slug)}?sent=${encodeURIComponent(ref)}`);
     }),
   );
+
+  /* ---------------- No-login technician ticket link (/t/<token>) ----------- */
+
+  app.get(
+    '/t/:token',
+    asyncHandler(async (req, res) => {
+      const resolved = await resolveTicketToken(req.params.token);
+      if (resolved.error && !resolved.ticket) {
+        return res.status(resolved.error === 'invalid' ? 404 : 410).send(
+          technicianTicketNotFoundPage({ tenant: null, reason: resolved.error }),
+        );
+      }
+      if (resolved.error === 'resolved') {
+        return res.send(technicianTicketDonePage({ tenant: resolved.tenant, ticket: resolved.ticket }));
+      }
+      if (resolved.error === 'renewed' || resolved.error) {
+        // A fresh link exists; the old one is revoked. Show a pointer page.
+        return res.status(410).send(
+          technicianTicketNotFoundPage({ tenant: resolved.tenant, reason: 'revoked' }),
+        );
+      }
+      const events = await ticketEvents(resolved.ticket.id, 50);
+      return res.send(
+        technicianTicketPage({
+          tenant: resolved.tenant,
+          ticket: resolved.ticket,
+          technician: resolved.technician,
+          events,
+          query: req.query,
+          url: resolved.url,
+        }),
+      );
+    }),
+  );
+
+  const requireTechnicianToken = asyncHandler(async (req, res, next) => {
+    const resolved = await resolveTicketToken(req.params.token);
+    if (resolved.error && !resolved.ticket) {
+      return res.status(resolved.error === 'invalid' ? 404 : 410).send(
+        technicianTicketNotFoundPage({ tenant: null, reason: resolved.error }),
+      );
+    }
+    if (resolved.error === 'resolved') {
+      return res.send(technicianTicketDonePage({ tenant: resolved.tenant, ticket: resolved.ticket }));
+    }
+    if (resolved.error) {
+      return res.status(410).send(technicianTicketNotFoundPage({ tenant: resolved.tenant, reason: 'revoked' }));
+    }
+    req.ticketContext = resolved;
+    return next();
+  });
+
+  app.post(
+    '/t/:token/reply',
+    rateLimitMiddleware('t-reply', 20, 60 * 1000),
+    requireTechnicianToken,
+    asyncHandler(async (req, res) => {
+      const { ticket, tenant, technician } = req.ticketContext;
+      const requestedStatus = String(req.body.status || '').trim();
+      const result = await sendTicketReply({
+        tenantId: tenant.id,
+        ticket,
+        text: String(req.body.reply || ''),
+        actor: technician.name,
+        technician,
+        status: ['in_progress', 'resolved'].includes(requestedStatus) ? requestedStatus : '',
+      });
+      if (requestedStatus === 'resolved') {
+        return res.send(technicianTicketDonePage({ tenant, ticket: { ...ticket, status: 'resolved' } }));
+      }
+      if (!result.ok) {
+        return res.redirect(`/t/${encodeURIComponent(req.params.token)}?err=${encodeURIComponent(result.error)}`);
+      }
+      return res.redirect(`/t/${encodeURIComponent(req.params.token)}?ok=${encodeURIComponent('Reply sent to the customer on WhatsApp.')}`);
+    }),
+  );
+
+  for (const [path, status, note, sendQuickMsg] of [
+    ['/progress', 'in_progress', 'Marked in progress by technician.', ''],
+    ['/need-info', 'in_progress', 'Requested more info from customer.', 'Could you please share a few more details (such as your account number or exact issue) so we can help you faster?'],
+    ['/visited', 'in_progress', 'Technician visited the site.', ''],
+    ['/resolve', 'resolved', 'Marked resolved by technician.', ''],
+  ]) {
+    const handler = asyncHandler(async (req, res) => {
+      const { ticket, tenant, technician } = req.ticketContext;
+      if (sendQuickMsg) {
+        await sendTicketReply({ tenantId: tenant.id, ticket, text: sendQuickMsg, actor: technician.name, technician, status });
+      } else {
+        await setTicketStatus({ tenantId: tenant.id, ticket, status, actor: technician.name, technician });
+        if (path === '/visited') {
+          await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'site_visit', actor: technician.name, message: note });
+        }
+      }
+      if (path === '/resolve') {
+        return res.send(technicianTicketDonePage({ tenant, ticket: { ...ticket, status: 'resolved' } }));
+      }
+      return res.redirect(`/t/${encodeURIComponent(req.params.token)}?ok=${encodeURIComponent(note)}`);
+    });
+    app.post(`/t/:token${path}`, rateLimitMiddleware('t-action', 30, 60 * 1000), requireTechnicianToken, handler);
+  }
+
+  /* --------------------------- Group claim link ---------------------------- */
+
+  const CLAIM_SECRET_TIMEOUT = 1000 * 60 * 30;
+
+  app.get(
+    '/claim/:ref',
+    rateLimitMiddleware('claim-get', 30, 60 * 1000),
+    asyncHandler(async (req, res) => {
+      const ref = String(req.params.ref || '').trim().toUpperCase();
+      const short = /^TKT-([A-Za-z0-9]{8})$/.exec(ref);
+      if (!short) return res.status(404).send(technicianTicketNotFoundPage({ tenant: null, reason: 'invalid' }));
+      const ticket = await one(`SELECT * FROM tickets WHERE id LIKE ?`, [`${short[1].toLowerCase()}%`]);
+      if (!ticket) return res.status(404).send(technicianTicketNotFoundPage({ tenant: null, reason: 'invalid' }));
+      const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [ticket.tenant_id]);
+      if (ticket.status === 'resolved' || ticket.status === 'closed') {
+        return res.send(technicianTicketDonePage({ tenant, ticket }));
+      }
+      if (ticket.assigned_technician_id) {
+        return res.send(technicianTicketNotFoundPage({ tenant, reason: 'assigned' }));
+      }
+      const technicians = await listTechnicians(ticket.tenant_id);
+      if (!technicians.length) {
+        return res.status(404).send(technicianTicketNotFoundPage({ tenant, reason: 'invalid' }));
+      }
+      const claimToken = randomToken(18);
+      claimTokens.set(claimToken, { ticketId: ticket.id, tenantId: ticket.tenant_id, expires: Date.now() + CLAIM_SECRET_TIMEOUT });
+      return res.send(technicianClaimPage({ tenant, ticket, technicians, claimToken }));
+    }),
+  );
+
+  app.post(
+    '/claim/:ref',
+    rateLimitMiddleware('claim-post', 15, 60 * 1000),
+    asyncHandler(async (req, res) => {
+      const ref = String(req.params.ref || '').trim().toUpperCase();
+      const short = /^TKT-([A-Za-z0-9]{8})$/.exec(ref);
+      const token = String(req.body.token || '');
+      const pending = claimTokens.get(token);
+      claimTokens.delete(token);
+      if (!short || !pending || pending.expires < Date.now() || !pending.ticketId) {
+        return res.status(404).send(technicianTicketNotFoundPage({ tenant: null, reason: 'invalid' }));
+      }
+      const ticket = await one(`SELECT * FROM tickets WHERE id = ?`, [pending.ticketId]);
+      if (!ticket || ticket.tenant_id !== pending.tenantId) {
+        return res.status(404).send(technicianTicketNotFoundPage({ tenant: null, reason: 'invalid' }));
+      }
+      if (ticket.assigned_technician_id) {
+        return res.status(410).send(technicianTicketNotFoundPage({ tenant: null, reason: 'revoked' }));
+      }
+      const result = await assignTicket({
+        tenantId: ticket.tenant_id,
+        ticket,
+        technicianId: String(req.body.technician_id || ''),
+        actor: 'group claim',
+        slaMinutes: ticket.sla_minutes || 60,
+        isClaim: true,
+      });
+      if (!result.ok) {
+        return res.redirect(`/claim/${encodeURIComponent(ref)}?err=${encodeURIComponent(result.error)}`);
+      }
+      const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [ticket.tenant_id]);
+      return res.send(technicianClaimedPage({ tenant, ticket: { ...ticket, status: 'open' }, technician: result.technician, tokenUrl: result.url }));
+    }),
+  );
+
+  /* ------------------------------ Customer CSAT ---------------------------- */
+
+  const handleCsat = asyncHandler(async (req, res) => {
+    const ticket = await one(`SELECT * FROM tickets WHERE id = ? AND csat_token = ?`, [
+      String(req.params.ticketId || ''),
+      String(req.params.token || ''),
+    ]);
+    if (!ticket) return res.status(404).send(technicianTicketNotFoundPage({ tenant: null, reason: 'invalid' }));
+    const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [ticket.tenant_id]);
+    const technician = ticket.assigned_technician_id
+      ? await one(`SELECT name FROM technicians WHERE id = ?`, [ticket.assigned_technician_id])
+      : null;
+    const rawRating = String(req.params.rating || req.query.rating || '').trim().toLowerCase();
+    const rating = ['good', 'bad'].includes(rawRating) ? rawRating : null;
+    if (!rating) return res.send(csatPage({ tenant, ticket: { ...ticket, technician_name: technician?.name || '' } }));
+    const result = await recordCsat({ ticketId: ticket.id, token: req.params.token, rating });
+    if (!result.ok) {
+      return res.send(csatPage({ tenant, ticket, error: result.error }));
+    }
+    return res.send(csatPage({ tenant, ticket: result.ticket, rating }));
+  });
+
+  app.get('/csat/:ticketId/:token', handleCsat);
+  app.get('/csat/:ticketId/:token/:rating', handleCsat);
 
   /* ------------------------------ Auth pages ----------------------------- */
 
@@ -485,6 +711,7 @@ async function main() {
   startDispatcher();
   startWebhookWorker();
   startLinkerCleanup();
+  startTicketWorker();
   manager.init().catch((error) => console.error('[wa] init failed:', error.message));
 
   let shuttingDown = false;
@@ -494,6 +721,7 @@ async function main() {
     console.log(`[server] ${signal} received, shutting down...`);
     stopDispatcher();
     stopWebhookWorker();
+    stopTicketWorker();
     try {
       await manager.shutdown();
     } catch (error) {

@@ -71,6 +71,11 @@ export const config = {
   alertEmail: (process.env.ALERT_EMAIL || '').trim(),
   disconnectAlertDelaySeconds: Number(process.env.DISCONNECT_ALERT_DELAY_SECONDS || 60),
   alertCooldownMinutes: Number(process.env.ALERT_COOLDOWN_MINUTES || 15),
+  // No-login technician links stay valid 72 hours and are reissued with a fresh
+  // WhatsApp reminder until the ticket is resolved.
+  technicianTokenTtlHours: Number(process.env.TECHNICIAN_TOKEN_TTL_HOURS || 72),
+  technicianReminderMinutes: Number(process.env.TECHNICIAN_REMINDER_MINUTES || 120),
+  ticketWorkerPollMs: Number(process.env.TICKET_WORKER_POLL_MS || 60000),
   adminEmails: String(process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || 'admin@whizpoint.app')
     .split(/[;,]/)
     .map((v) => v.trim().toLowerCase())

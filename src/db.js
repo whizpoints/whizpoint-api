@@ -259,6 +259,63 @@ const SCHEMA = [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (session_id, jid)
   )`,
+  // Support technicians are lightweight contacts (name + WhatsApp number only).
+  // They do not have dashboard login accounts; they act via single-ticket links.
+  `CREATE TABLE IF NOT EXISTS technicians (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    whatsapp_phone TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    legacy_user_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_technicians_tenant ON technicians(tenant_id, active)`,
+  `CREATE INDEX IF NOT EXISTS idx_technicians_phone ON technicians(tenant_id, whatsapp_phone)`,
+  // Full timeline of a ticket: creation, notifications, assignments, replies,
+  // status changes, reminders and ratings.
+  `CREATE TABLE IF NOT EXISTS ticket_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    ticket_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    actor TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket ON ticket_events(ticket_id, id)`,
+  // Hashed, single-ticket no-login access tokens for technicians. Access checks
+  // use `token_hash`; the link value is stored encrypted in `token_cipher` so
+  // inbound customer replies can reattach the technician's active link without
+  // persisting plaintext tokens.
+  `CREATE TABLE IF NOT EXISTS ticket_access_tokens (
+    token_hash TEXT PRIMARY KEY,
+    raw_token TEXT,
+    token_cipher TEXT,
+    tenant_id TEXT NOT NULL,
+    ticket_id TEXT NOT NULL,
+    technician_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_reminder_at TEXT,
+    reminder_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ticket_tokens_ticket ON ticket_access_tokens(ticket_id)`,
+  // Retry queue for ticket notifications (e.g. WhatsApp offline at submit time).
+  `CREATE TABLE IF NOT EXISTS ticket_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    ticket_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    sent_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ticket_notifications_pending ON ticket_notifications(sent_at, attempts, created_at)`,
 ];
 
 // Columns added after the original schema shipped. libSQL does not support
@@ -286,13 +343,27 @@ const USER_COLUMNS = [
   ['full_name', 'TEXT'],
 ];
 
-// Ticket SLA / assignment notifications.
+// Ticket SLA / assignment notifications and the upgraded support flow.
 const TICKET_COLUMNS = [
   ['assigned_at', 'TEXT'],
   ['sla_due_at', 'TEXT'],
   ['sla_minutes', 'INTEGER'],
   ['assigned_by', 'TEXT'],
   ['assign_notified_at', 'TEXT'],
+  ['assigned_technician_id', 'TEXT'],
+  ['confirmed_at', 'TEXT'],
+  ['resolved_at', 'TEXT'],
+  ['last_technician_reminder_at', 'TEXT'],
+  ['reminder_count', 'INTEGER NOT NULL DEFAULT 0'],
+  ['sla_nudged_at', 'TEXT'],
+  ['csat', 'TEXT'],
+  ['csat_at', 'TEXT'],
+  ['csat_token', 'TEXT'],
+];
+
+const TICKET_TOKEN_COLUMNS = [
+  ['raw_token', 'TEXT'],
+  ['token_cipher', 'TEXT'],
 ];
 
 // Payment settings columns added after the first release. Buy Goods (Till)
@@ -315,6 +386,37 @@ async function ensureColumn(table, column, definition) {
   const columns = await all(`PRAGMA table_info(${table})`);
   if (columns.some((entry) => entry.name === column)) return;
   await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/**
+ * One-time, idempotent migration from the old `users.is_technician` login
+ * accounts to the lightweight `technicians` contact directory. Existing
+ * ticket assignments are remapped so no history is lost.
+ */
+async function migrateLegacyTechnicians() {
+  const legacy = await all(`SELECT id, tenant_id, full_name, email FROM users WHERE is_technician = 1`);
+  for (const user of legacy) {
+    const existing = await one(`SELECT id FROM technicians WHERE legacy_user_id = ?`, [user.id]);
+    if (existing) {
+      await run(
+        `UPDATE tickets SET assigned_technician_id = ? WHERE assigned_user_id = ? AND assigned_technician_id IS NULL`,
+        [existing.id, user.id],
+      );
+      continue;
+    }
+    const id = `tech_${randomId(8)}`;
+    const stamp = nowIso();
+    const name = String(user.full_name || user.email || '').split('@')[0].trim() || 'Technician';
+    await run(
+      `INSERT INTO technicians (id, tenant_id, name, whatsapp_phone, active, legacy_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 1, ?, ?, ?)`,
+      [id, user.tenant_id, name, user.id, stamp, stamp],
+    );
+    await run(
+      `UPDATE tickets SET assigned_technician_id = ? WHERE assigned_user_id = ? AND assigned_technician_id IS NULL`,
+      [id, user.id],
+    );
+  }
 }
 
 export async function initDb() {
@@ -342,7 +444,12 @@ export async function initDb() {
   for (const [column, definition] of TICKET_COLUMNS) {
     await ensureColumn('tickets', column, definition);
   }
+  for (const [column, definition] of TICKET_TOKEN_COLUMNS) {
+    await ensureColumn('ticket_access_tokens', column, definition);
+  }
   await client.execute(`CREATE INDEX IF NOT EXISTS idx_tickets_tenant_sla ON tickets(tenant_id, sla_due_at)`);
+  await client.execute(`CREATE INDEX IF NOT EXISTS idx_tickets_tenant_technician ON tickets(tenant_id, assigned_technician_id)`);
+  await migrateLegacyTechnicians();
   // Bootstrap platform admin(s): configured ADMIN_EMAILS always get admin,
   // and if no admin exists yet, promote the earliest registered user so the
   // system owner is never locked out of user management.

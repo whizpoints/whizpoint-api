@@ -15,8 +15,12 @@ import {
   formatWhen,
   formatDuration,
   technicianName,
-  notifyTicketAssigned,
 } from '../tickets/notify.js';
+import { listTechnicians, createTechnician, updateTechnician, deleteTechnician } from '../tickets/technicians.js';
+import { assignTicket, unassignTicket, sendTicketReply, setTicketStatus } from '../tickets/service.js';
+import { ticketEvents } from '../tickets/timeline.js';
+import { activeTokenForTicket } from '../tickets/tokens.js';
+import { techniciansPage } from '../views/technicians-admin.js';
 import { isEmailConfigured, sendTestEmail, sendEmail } from '../email.js';
 import {
   overviewPage,
@@ -52,6 +56,7 @@ function sectionForPath(pathname) {
       'api-keys': 'keys',
       templates: 'templates',
       team: 'team',
+      technicians: 'team',
       logs: 'logs',
       settings: 'settings',
       'api': path.startsWith('api/logs') ? 'logs' : path.startsWith('api/session-status') ? 'session' : 'overview',
@@ -1957,59 +1962,114 @@ dashboardRouter.get('/bulk', async (req, res, next) => {
   }
 });
 
+/* ------------------------------ Technicians ----------------------------- */
+
+function isTicketManager(req) {
+  return isPlatformAdmin(req) || req.user?.role === 'owner';
+}
+
+dashboardRouter.get('/technicians', async (req, res, next) => {
+  try {
+    const technicians = await listTechnicians(req.user.tenantId);
+    const countRows = await all(
+      `SELECT assigned_technician_id AS id, COUNT(*) AS c
+         FROM tickets
+        WHERE tenant_id = ? AND assigned_technician_id IS NOT NULL AND status NOT IN ('resolved','closed')
+        GROUP BY assigned_technician_id`,
+      [req.user.tenantId],
+    );
+    const counts = Object.fromEntries(countRows.map((r) => [r.id, Number(r.c || 0)]));
+    return res.send(techniciansPage({ user: req.user, technicians, counts, query: req.query }));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/technicians', async (req, res, next) => {
+  try {
+    const result = await createTechnician({
+      tenantId: req.user.tenantId,
+      name: req.body.name,
+      whatsappPhone: req.body.whatsapp_phone,
+      actor: req.user.email,
+    });
+    if (!result.ok) {
+      return res.redirect('/dashboard/technicians?err=' + encodeURIComponent(result.error));
+    }
+    return res.redirect('/dashboard/technicians?ok=' + encodeURIComponent(`${result.technician.name} added.`));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/technicians/:id/update', async (req, res, next) => {
+  try {
+    const result = await updateTechnician({
+      tenantId: req.user.tenantId,
+      id: req.params.id,
+      name: req.body.name,
+      whatsappPhone: req.body.whatsapp_phone,
+      actor: req.user.email,
+    });
+    if (!result.ok) {
+      return res.redirect('/dashboard/technicians?err=' + encodeURIComponent(result.error));
+    }
+    return res.redirect('/dashboard/technicians?ok=' + encodeURIComponent('Technician updated.'));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+dashboardRouter.post('/technicians/:id/delete', async (req, res, next) => {
+  try {
+    const result = await deleteTechnician({
+      tenantId: req.user.tenantId,
+      id: req.params.id,
+      actor: req.user.email,
+    });
+    if (!result.ok) {
+      return res.redirect('/dashboard/technicians?err=' + encodeURIComponent(result.error));
+    }
+    return res.redirect('/dashboard/technicians?ok=' + encodeURIComponent('Technician removed.'));
+  } catch (error) {
+    return next(error);
+  }
+});
+
 /* ------------------------------ Support tickets -------------------------- */
 
 async function loadTicketTechnicians(tenantId) {
   const staff = await all(`SELECT id, email FROM users WHERE tenant_id = ? ORDER BY email ASC`, [tenantId]);
-  let technicians = await all(
-    `SELECT id, email, full_name, role, is_technician FROM users
-      WHERE tenant_id = ? AND is_suspended = 0 AND is_technician = 1
-      ORDER BY full_name ASC, email ASC`,
-    [tenantId],
-  );
-  if (!technicians.length) {
-    technicians = await all(
-      `SELECT id, email, full_name, role, is_technician FROM users
-        WHERE tenant_id = ? AND is_suspended = 0 AND role IN ('owner','staff')
-        ORDER BY email ASC`,
-      [tenantId],
-    );
-  }
+  const technicians = await listTechnicians(tenantId);
   return { staff, technicians };
 }
 
-/** Owners and platform admins see every ticket; others see unassigned + own. */
+/** Owners and platform admins see every ticket; staff see all business tickets. */
 function canSeeTicket(req, ticket) {
   if (isPlatformAdmin(req) || req.user?.role === 'owner') return true;
-  return !ticket.assigned_user_id || ticket.assigned_user_id === (req.user?.userId || req.user?.id);
+  return ticket.tenant_id === (req.user?.tenantId || req.user?.tenant_id);
 }
 
-function ticketScopeClause(req) {
-  if (isPlatformAdmin(req) || req.user?.role === 'owner') return { sql: '', args: [] };
-  return {
-    sql: `(t.assigned_user_id IS NULL OR t.assigned_user_id = ?)`,
-    args: [req.user.userId || req.user.id],
-  };
+function ticketScopeClause(_req) {
+  return { sql: '', args: [] };
 }
 
 /** Resolves a full ticket id or the short TKT-XXXXXXXX reference shown in chat. */
 async function findTicketForTenant(tenantId, rawRef) {
   const value = String(rawRef || '').trim();
   const short = /^TKT-([A-Za-z0-9]{8})$/i.exec(value);
+  const selectSql = `
+    SELECT t.*,
+           u.email AS assignee_email,
+           tc.name AS technician_name,
+           tc.whatsapp_phone AS technician_phone
+      FROM tickets t
+      LEFT JOIN users u ON u.id = t.assigned_user_id
+      LEFT JOIN technicians tc ON tc.id = t.assigned_technician_id`;
   if (short) {
-    return one(
-      `SELECT t.*, u.email AS assignee_email
-         FROM tickets t LEFT JOIN users u ON u.id = t.assigned_user_id
-        WHERE t.tenant_id = ? AND t.id LIKE ?`,
-      [tenantId, `${short[1].toLowerCase()}%`],
-    );
+    return one(`${selectSql} WHERE t.tenant_id = ? AND t.id LIKE ?`, [tenantId, `${short[1].toLowerCase()}%`]);
   }
-  return one(
-    `SELECT t.*, u.email AS assignee_email
-       FROM tickets t LEFT JOIN users u ON u.id = t.assigned_user_id
-      WHERE t.tenant_id = ? AND t.id = ?`,
-    [tenantId, value],
-  );
+  return one(`${selectSql} WHERE t.tenant_id = ? AND t.id = ?`, [tenantId, value]);
 }
 
 dashboardRouter.get('/tickets/:ticketRef', async (req, res, next) => {
@@ -2018,14 +2078,23 @@ dashboardRouter.get('/tickets/:ticketRef', async (req, res, next) => {
     if (!ticket || !canSeeTicket(req, ticket)) {
       return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
     }
-    const { staff, technicians } = await loadTicketTechnicians(req.user.tenantId);
-    const tenant = await one(`SELECT id, support_url, channel_url FROM tenants WHERE id = ?`, [req.user.tenantId]);
+    const [{ staff, technicians }, tenant, events, activeLink, pendingNotifs] = await Promise.all([
+      loadTicketTechnicians(req.user.tenantId),
+      one(`SELECT id, support_url, channel_url FROM tenants WHERE id = ?`, [req.user.tenantId]),
+      ticketEvents(ticket.id, 100),
+      activeTokenForTicket(ticket.id),
+      all(`SELECT kind, attempts, last_error, created_at FROM ticket_notifications WHERE ticket_id = ? AND sent_at IS NULL`, [ticket.id]),
+    ]);
     return res.send(
       ticketDetailPage({
         user: req.user,
         ticket: { ...ticket, support_slug: supportSlug(tenant) },
         technicians,
         staff,
+        events,
+        activeLink,
+        pendingNotifications: pendingNotifs,
+        canManageTickets: isTicketManager(req),
         query: req.query,
       }),
     );
@@ -2038,22 +2107,33 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
   try {
     const page = Math.max(1, Number(req.query.page || 1) || 1);
     const limit = 25;
+    const rawTab = String(req.query.tab || 'all').trim().toLowerCase();
+    const activeTab = ['unassigned', 'overdue', 'all'].includes(rawTab) ? rawTab : 'all';
     const filters = {
       status: String(req.query.status || '').trim(),
       priority: String(req.query.priority || '').trim(),
       assignee: String(req.query.assignee || '').trim(),
       ref: String(req.query.ref || '').trim(),
+      tab: activeTab,
       assign: req.query.assign === '1',
     };
     if (/^TKT-[A-Za-z0-9]{8}$/i.test(filters.ref)) {
       return res.redirect(`/dashboard/tickets/${encodeURIComponent(filters.ref.toUpperCase())}`);
     }
+    const nowIsoStr = nowIso();
+    const soonIsoStr = new Date(Date.now() + 30 * 60 * 1000).toISOString();
     const scope = ticketScopeClause(req);
     const clauses = ['t.tenant_id = ?'];
     const args = [req.user.tenantId];
     if (scope.sql) {
       clauses.push(scope.sql);
       args.push(...scope.args);
+    }
+    if (activeTab === 'unassigned') {
+      clauses.push(`t.assigned_technician_id IS NULL AND t.assigned_user_id IS NULL AND t.status NOT IN ('resolved', 'closed')`);
+    } else if (activeTab === 'overdue') {
+      clauses.push(`t.status NOT IN ('resolved', 'closed') AND t.sla_due_at IS NOT NULL AND t.sla_due_at <= ?`);
+      args.push(soonIsoStr);
     }
     if (['new', 'open', 'in_progress', 'resolved', 'closed'].includes(filters.status)) {
       clauses.push('t.status = ?');
@@ -2064,28 +2144,42 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
       args.push(filters.priority);
     }
     if (filters.assignee === '__unassigned') {
-      clauses.push('t.assigned_user_id IS NULL');
+      clauses.push('t.assigned_technician_id IS NULL AND t.assigned_user_id IS NULL');
     } else if (filters.assignee) {
-      clauses.push('t.assigned_user_id = ?');
-      args.push(filters.assignee);
+      clauses.push('(t.assigned_technician_id = ? OR t.assigned_user_id = ?)');
+      args.push(filters.assignee, filters.assignee);
     }
     const rows = await all(
-      `SELECT t.*, u.email AS assignee_email
-         FROM tickets t LEFT JOIN users u ON u.id = t.assigned_user_id
+      `SELECT t.*,
+              u.email AS assignee_email,
+              tc.name AS technician_name,
+              tc.whatsapp_phone AS technician_phone
+         FROM tickets t
+         LEFT JOIN users u ON u.id = t.assigned_user_id
+         LEFT JOIN technicians tc ON tc.id = t.assigned_technician_id
         WHERE ${clauses.join(' AND ')}
-        ORDER BY t.created_at DESC LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`,
-      args,
+        ORDER BY
+          CASE WHEN t.status IN ('resolved','closed') THEN 3
+               WHEN t.assigned_technician_id IS NULL AND t.assigned_user_id IS NULL THEN 0
+               WHEN t.sla_due_at IS NOT NULL AND t.sla_due_at <= ? THEN 1
+               ELSE 2 END ASC,
+          t.created_at DESC
+        LIMIT ${limit + 1} OFFSET ${(page - 1) * limit}`,
+      [...args, soonIsoStr],
     );
     const { staff, technicians } = await loadTicketTechnicians(req.user.tenantId);
-    const count = async (where) =>
-      Number((await one(`SELECT COUNT(*) AS c FROM tickets t WHERE ${where}`, [req.user.tenantId, ...scope.args]))?.c || 0);
+    const count = async (where, extra = []) =>
+      Number((await one(`SELECT COUNT(*) AS c FROM tickets t WHERE ${where}`, [req.user.tenantId, ...scope.args, ...extra]))?.c || 0);
     const visible = scope.sql ? `t.tenant_id = ? AND ${scope.sql}` : `t.tenant_id = ?`;
     const stats = {
       total: await count(visible),
       newCount: await count(`${visible} AND t.status = 'new'`),
       openCount: await count(`${visible} AND t.status IN ('open', 'in_progress')`),
       resolvedCount: await count(`${visible} AND t.status IN ('resolved', 'closed')`),
-      unassigned: await count(`${visible} AND t.assigned_user_id IS NULL AND t.status NOT IN ('resolved', 'closed')`),
+      unassigned: await count(`${visible} AND t.assigned_technician_id IS NULL AND t.assigned_user_id IS NULL AND t.status NOT IN ('resolved', 'closed')`),
+      overdue: await count(`${visible} AND t.status NOT IN ('resolved', 'closed') AND t.sla_due_at IS NOT NULL AND t.sla_due_at <= ?`, [soonIsoStr]),
+      strictOverdue: await count(`${visible} AND t.status NOT IN ('resolved', 'closed') AND t.sla_due_at IS NOT NULL AND t.sla_due_at <= ?`, [nowIsoStr]),
+      pendingRetries: Number((await one(`SELECT COUNT(*) AS c FROM ticket_notifications WHERE tenant_id = ? AND sent_at IS NULL AND attempts < 10`, [req.user.tenantId]))?.c || 0),
     };
     return res.send(
       ticketsPage({
@@ -2095,6 +2189,7 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
         technicians,
         filters,
         stats,
+        canManageTickets: isTicketManager(req),
         query: req.query,
         page,
         hasNext: rows.length > limit,
@@ -2105,8 +2200,53 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
   }
 });
 
+dashboardRouter.post('/tickets/:id/assign', async (req, res, next) => {
+  try {
+    if (!isTicketManager(req)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Only owners and admins can assign tickets.'));
+    }
+    const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
+    if (!ticket || !canSeeTicket(req, ticket)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
+    }
+    const techId = String(req.body.technician_id || req.body.assigned_technician_id || '').trim();
+    const slaMinutes = Number(req.body.sla_minutes || 60);
+    const ref = `TKT-${ticket.id.slice(0, 8).toUpperCase()}`;
+    const returnTo = safeReturnToTickets(req.body.return_to, ref);
+    if (!techId) {
+      await unassignTicket({ tenantId: req.user.tenantId, ticket, actor: req.user.email });
+      return res.redirect(`${returnTo}?ok=` + encodeURIComponent('Technician unassigned.'));
+    }
+    const result = await assignTicket({
+      tenantId: req.user.tenantId,
+      ticket,
+      technicianId: techId,
+      actor: req.user.email,
+      slaMinutes,
+    });
+    if (!result.ok) {
+      return res.redirect(`${returnTo}?err=` + encodeURIComponent(result.error));
+    }
+    const summary = result.results?.technician || result.results?.customer || result.results?.group
+      ? `Assigned to ${result.technician.name} — WhatsApp updates sent.`
+      : `Assigned to ${result.technician.name} (WhatsApp offline — open link inside ticket).`;
+    return res.redirect(`${returnTo}?ok=` + encodeURIComponent(summary));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+function safeReturnToTickets(value, ref) {
+  const s = String(value || '').trim();
+  if (s.startsWith('/dashboard/tickets')) return s.split('?')[0];
+  return `/dashboard/tickets/${encodeURIComponent(ref)}`;
+}
+
 dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
   try {
+    if (!isTicketManager(req)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Only owners and admins can update or assign tickets.'));
+    }
     const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
     if (!ticket || !canSeeTicket(req, ticket)) {
       return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
@@ -2117,67 +2257,61 @@ dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
     const priority = ['low', 'normal', 'high', 'urgent'].includes(req.body.priority)
       ? req.body.priority
       : ticket.priority;
-    let assignee = ticket.assigned_user_id;
-    const requested = String(req.body.assigned_user_id || '').trim();
-    if (!requested) {
-      assignee = null;
-    } else {
-      const tech = await one(
-        `SELECT id FROM users WHERE id = ? AND tenant_id = ? AND is_suspended = 0`,
-        [requested, req.user.tenantId],
-      );
-      if (tech) assignee = tech.id;
-    }
+    const requestedTech = String(req.body.assigned_technician_id || req.body.assigned_user_id || '').trim();
     const wantedSla = Number(req.body.sla_minutes);
     const slaMinutes = SLA_OPTIONS.some((option) => option.minutes === wantedSla) ? wantedSla : 60;
-    const assignedAt = assignee ? nowIso() : null;
-    const dueAt = assignee ? new Date(Date.now() + slaMinutes * 60 * 1000).toISOString() : null;
-    const isNewAssignment = Boolean(assignee && assignee !== ticket.assigned_user_id);
+    const ref = `TKT-${ticket.id.slice(0, 8).toUpperCase()}`;
 
-    await run(
-      `UPDATE tickets
-          SET status = ?, priority = ?, assigned_user_id = ?,
-              assigned_at = ?, sla_minutes = ?, sla_due_at = ?, assigned_by = ?,
-              assign_notified_at = ?, updated_at = ?
-        WHERE id = ?`,
-      [
-        status,
-        priority,
-        assignee,
-        assignedAt,
-        assignee ? slaMinutes : null,
-        dueAt,
-        assignee ? req.user.email : null,
-        isNewAssignment ? nowIso() : ticket.assign_notified_at,
-        nowIso(),
-        ticket.id,
-      ],
-    );
-    await audit(req.user.tenantId, req.user.email, 'ticket.update', {
-      id: ticket.id, status, priority, assignee: assignee || null, sla_minutes: assignee ? slaMinutes : null,
-    });
+    await run(`UPDATE tickets SET priority = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`, [
+      priority, nowIso(), ticket.id, req.user.tenantId,
+    ]);
 
-    if (isNewAssignment) {
-      const [tenant, assigneeRow] = await Promise.all([
-        one(`SELECT * FROM tenants WHERE id = ?`, [req.user.tenantId]),
-        one(`SELECT id, email, full_name FROM users WHERE id = ?`, [assignee]),
-      ]);
-      await notifyTicketAssigned({
-        tenant,
-        ticket: { ...ticket, status, assigned_user_id: assignee },
-        assignee: assigneeRow,
+    let message = 'Ticket updated.';
+    const isNewTech = Boolean(requestedTech && requestedTech !== ticket.assigned_technician_id);
+    if (isNewTech) {
+      const result = await assignTicket({
+        tenantId: req.user.tenantId,
+        ticket: { ...ticket, priority },
+        technicianId: requestedTech,
         actor: req.user.email,
         slaMinutes,
-        dueAt,
-      }).catch((error) => {
-        console.warn('[tickets] assignment notification failed:', error.message);
+      });
+      if (!result.ok) {
+        return res.redirect(`/dashboard/tickets/${encodeURIComponent(ref)}?err=` + encodeURIComponent(result.error));
+      }
+      if (status !== 'open' && status !== 'new' && status !== ticket.status) {
+        await setTicketStatus({
+          tenantId: req.user.tenantId,
+          ticket: { ...ticket, priority, status: 'open', assigned_technician_id: requestedTech },
+          status,
+          actor: req.user.email,
+          technician: result.technician,
+        });
+      }
+      message = `Assigned to ${result.technician.name}; technician, customer and group notified.`;
+    } else if (!requestedTech && ticket.assigned_technician_id) {
+      await unassignTicket({ tenantId: req.user.tenantId, ticket, actor: req.user.email });
+      if (status !== ticket.status) {
+        await setTicketStatus({ tenantId: req.user.tenantId, ticket: { ...ticket, priority }, status, actor: req.user.email });
+      }
+      message = 'Ticket unassigned and updated.';
+    } else if (status !== ticket.status) {
+      const technician = ticket.assigned_technician_id
+        ? await one(`SELECT * FROM technicians WHERE id = ? AND tenant_id = ?`, [ticket.assigned_technician_id, req.user.tenantId])
+        : null;
+      await setTicketStatus({
+        tenantId: req.user.tenantId,
+        ticket: { ...ticket, priority },
+        status,
+        actor: req.user.email,
+        technician,
       });
     }
-    const ref = `TKT-${ticket.id.slice(0, 8).toUpperCase()}`;
-    return res.redirect(
-      `/dashboard/tickets/${encodeURIComponent(ref)}?ok=` +
-        encodeURIComponent(isNewAssignment ? 'Ticket assigned; customer and group notified on WhatsApp.' : 'Ticket updated.'),
-    );
+
+    await audit(req.user.tenantId, req.user.email, 'ticket.update', {
+      id: ticket.id, status, priority, technician: requestedTech || null, sla_minutes: requestedTech ? slaMinutes : null,
+    });
+    return res.redirect(`/dashboard/tickets/${encodeURIComponent(ref)}?ok=` + encodeURIComponent(message));
   } catch (error) {
     return next(error);
   }
@@ -2185,27 +2319,28 @@ dashboardRouter.post('/tickets/:id/update', async (req, res, next) => {
 
 dashboardRouter.post('/tickets/:id/reply', async (req, res, next) => {
   try {
+    if (!isTicketManager(req)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Only owners and admins can reply to tickets.'));
+    }
     const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
     if (!ticket || !canSeeTicket(req, ticket)) {
       return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
     }
-    const reply = String(req.body.reply || '').trim().slice(0, 2000);
-    if (!reply) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Type a reply first.'));
-    const phone = normalizePhone(ticket.customer_phone);
-    if (!phone) return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('This ticket has no valid WhatsApp number to reply to.'));
-    const sessions = await sessionsWithLiveStatus(req.user.tenantId);
-    const session = await ensureLiveSession(sessions, req.user.tenantId);
-    if (!session) {
-      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('No WhatsApp session is online - reconnect it, then send the reply again.'));
-    }
-    const greeting = ticket.customer_name ? `Hi ${ticket.customer_name}, ` : 'Hello, ';
-    await manager.sendText(session.id, phone, `${greeting}about your ticket “${ticket.subject}”:\n\n${reply}`);
-    await run(
-      `UPDATE tickets SET status = CASE WHEN status = 'new' THEN 'open' ELSE status END, updated_at = ? WHERE id = ?`,
-      [nowIso(), ticket.id],
-    );
-    await audit(req.user.tenantId, req.user.email, 'ticket.reply', { id: ticket.id });
     const ref = `TKT-${ticket.id.slice(0, 8).toUpperCase()}`;
+    const technician = ticket.assigned_technician_id
+      ? await one(`SELECT * FROM technicians WHERE id = ? AND tenant_id = ?`, [ticket.assigned_technician_id, req.user.tenantId])
+      : null;
+    const result = await sendTicketReply({
+      tenantId: req.user.tenantId,
+      ticket,
+      text: String(req.body.reply || ''),
+      actor: req.user.email,
+      technician,
+      status: ticket.status === 'new' ? 'open' : '',
+    });
+    if (!result.ok) {
+      return res.redirect(`/dashboard/tickets/${encodeURIComponent(ref)}?err=` + encodeURIComponent(result.error));
+    }
     return res.redirect(`/dashboard/tickets/${encodeURIComponent(ref)}?ok=` + encodeURIComponent('Reply sent on WhatsApp.'));
   } catch (error) {
     return next(error);
@@ -2214,11 +2349,19 @@ dashboardRouter.post('/tickets/:id/reply', async (req, res, next) => {
 
 dashboardRouter.post('/tickets/:id/delete', async (req, res, next) => {
   try {
+    if (!isTicketManager(req)) {
+      return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Only owners and admins can delete tickets.'));
+    }
     const ticket = await findTicketForTenant(req.user.tenantId, req.params.id);
     if (!ticket || !canSeeTicket(req, ticket)) {
       return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
     }
-    await run(`DELETE FROM tickets WHERE id = ? AND tenant_id = ?`, [ticket.id, req.user.tenantId]);
+    await Promise.all([
+      run(`DELETE FROM ticket_events WHERE ticket_id = ?`, [ticket.id]),
+      run(`DELETE FROM ticket_access_tokens WHERE ticket_id = ?`, [ticket.id]),
+      run(`DELETE FROM ticket_notifications WHERE ticket_id = ?`, [ticket.id]),
+      run(`DELETE FROM tickets WHERE id = ? AND tenant_id = ?`, [ticket.id, req.user.tenantId]),
+    ]);
     await audit(req.user.tenantId, req.user.email, 'ticket.delete', { id: ticket.id });
     return res.redirect('/dashboard/tickets?ok=' + encodeURIComponent('Ticket deleted.'));
   } catch (error) {
