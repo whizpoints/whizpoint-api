@@ -118,8 +118,9 @@ export function buildPdf({ tenant, type, data = {}, rendered = {} }) {
       const right = pageWidth - PAGE.margin;
       const width = right - left;
 
-      // Header band
+      // Header band + subtle gold brand accent stripe
       doc.rect(0, 0, pageWidth, 86).fill(accent);
+      doc.rect(0, 86, pageWidth, 4).fill('#c8951b');
       doc.fillColor(WHITE).font('Helvetica-Bold').fontSize(16).text(businessOf(tenant), left, 22, {
         width: width - 90,
         ellipsis: true,
@@ -249,18 +250,31 @@ export function buildPdf({ tenant, type, data = {}, rendered = {} }) {
                   : 'Thank you for choosing us. We are glad to have you on board.';
       doc.font('Helvetica').fontSize(8).fillColor(muted).text(note, left, y, { width, align: 'left', lineGap: 2 });
 
+      // Marketing / CTA band above footer
+      const promoY = doc.page.height - 104;
+      doc.roundedRect(left, promoY, width, 36, 6).fill('#f7f9ff');
+      doc.rect(left, promoY, 4, 36).fill('#c8951b');
+      const promoTitle = type === 'receipt'
+        ? `Thank you for choosing ${businessOf(tenant)}!`
+        : 'Need help or want to upgrade your plan?';
+      const promoSub = tenant?.channel_url || tenant?.website
+        ? `Updates & offers: ${clean(tenant.channel_url || tenant.website).replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+        : 'Reply SUPPORT on WhatsApp anytime — our team is ready to help.';
+      doc.font('Helvetica-Bold').fontSize(7.5).fillColor(ink).text(promoTitle, left + 12, promoY + 8, { width: width - 24, ellipsis: true });
+      doc.font('Helvetica').fontSize(6.8).fillColor(muted).text(promoSub, left + 12, promoY + 20, { width: width - 24, ellipsis: true });
+
       // Footer
-      const footerY = doc.page.height - 58;
+      const footerY = doc.page.height - 56;
       doc.moveTo(left, footerY).lineTo(right, footerY).strokeColor(line).lineWidth(1).stroke();
       const footer = contactBits(tenant).join('  ·  ');
       if (footer) {
-        doc.font('Helvetica').fontSize(7).fillColor(muted).text(footer, left, footerY + 8, { width, align: 'center', ellipsis: true });
+        doc.font('Helvetica-Bold').fontSize(7).fillColor(ink).text(footer, left, footerY + 8, { width, align: 'center', ellipsis: true });
       }
       doc
         .font('Helvetica')
         .fontSize(6.5)
         .fillColor('#98a2b3')
-        .text(`${businessOf(tenant)} · A Whizpoint document`, left, footerY + 20, { width, align: 'center' });
+        .text('Powered by Whizpoint · Instant WhatsApp billing & receipts', left, footerY + 20, { width, align: 'center' });
 
       doc.end();
     } catch (error) {

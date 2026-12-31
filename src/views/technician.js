@@ -256,24 +256,101 @@ export function technicianClaimPage({ tenant, ticket, technicians, claimToken })
   return baseShell({ tenant, color, title: 'Claim ticket', bodyHtml });
 }
 
-/** One-tap CSAT rating page for customers. */
+/** No-login tracking & reply page for customers (/c/<token>). */
+export function customerTicketPage({ tenant, ticket, technician, events = [], query = {}, url }) {
+  const color = accent(tenant);
+  const ref = ticketRef(ticket);
+  const isDone = ticket.status === 'resolved' || ticket.status === 'closed';
+  const reveal = Number(tenant?.ticket_reveal_technician) !== 0;
+  const assignedLabel = technician && reveal ? technician.name : ticket.assigned_technician_id ? 'Support team' : 'Waiting to assign';
+  const visibleEvents = events.filter((e) => ['created', 'assigned', 'claimed', 'reply_in', 'reply_out', 'resolved', 'csat'].includes(e.type));
+  const eventsHtml = visibleEvents.length
+    ? `<ul class="timeline">${visibleEvents
+        .map((event) => {
+          const who = event.type === 'reply_in' ? 'You' : event.type === 'reply_out' ? (reveal && technician ? technician.name : tenant?.business_name || 'Support') : event.type === 'created' ? 'You' : 'Support update';
+          const txt = event.type === 'assigned' || event.type === 'claimed'
+            ? `Assigned to ${assignedLabel}.`
+            : event.message || '';
+          return `<li><strong>${esc(who)}</strong>
+            <small>${esc(formatWhen(event.created_at, tenant?.timezone))}</small>
+            ${txt ? `<span class="txt">${esc(txt)}</span>` : ''}</li>`;
+        })
+        .join('')}</ul>`
+    : '<p>No updates yet.</p>';
+
+  const replyBox = isDone
+    ? `<div class="alert ok" style="margin:0">This ticket is resolved. Need more help? Please raise a new support request.</div>`
+    : `<form method="post" action="${esc(url)}/reply">
+        <label for="reply">Send a message to our support team</label>
+        <textarea id="reply" name="reply" rows="3" placeholder="Add more details, your account number, or a follow-up question..." required></textarea>
+        <button class="send" type="submit">Send update</button>
+      </form>`;
+
+  const bodyHtml = `
+    <div class="card">
+      <div class="card-head">
+        <h1>${esc(ticket.subject || 'Support ticket')}</h1>
+        <span class="ref">${esc(ref)}</span>
+      </div>
+      <div class="card-body">
+        <div class="meta">
+          <div><small>Status</small><strong>${esc(String(ticket.status || 'new').replace(/_/g, ' '))}</strong></div>
+          <div><small>Assigned to</small><strong>${esc(assignedLabel)}</strong></div>
+        </div>
+        <h2>Your message</h2>
+        <div class="msg">${esc(ticket.message || '')}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <h2>Updates</h2>
+        ${eventsHtml}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <h2>Reply to this ticket</h2>
+        ${replyBox}
+      </div>
+    </div>`;
+
+  return baseShell({
+    tenant,
+    color,
+    title: `Track ${ref}`,
+    bodyHtml,
+    ok: query.ok ? String(query.ok) : null,
+    error: query.err ? String(query.err) : null,
+  });
+}
+
+/** One-tap CSAT rating page for customers (clean, optional short comment). */
 export function csatPage({ tenant, ticket, rating, error = null }) {
   const color = accent(tenant);
   const ref = ticketRef(ticket);
   const business = tenant?.business_name || tenant?.businessName || tenant?.name || 'the team';
   const bodyHtml = rating
     ? `<div class="card"><div class="card-body empty">
-        <div class="big"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
-        <h1>Thank you!</h1>
-        <p>Your rating for ticket ${esc(ref)} was recorded${rating === 'good' ? ' — glad we could help!' : ' — we will do better.'}</p>
+        <div class="big" style="background:#ecfdf3;color:#067647"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
+        <h1>Thank you for your feedback</h1>
+        <p>Your rating for ticket ${esc(ref)} has been saved${rating === 'good' ? ' — we are glad we could help.' : ' — we will use it to improve.'}</p>
       </div></div>`
-    : `<div class="card"><div class="card-body empty">
-        <h1>How was our support?</h1>
-        <p>Ticket ${esc(ref)} was handled by ${esc(technicianName({ name: ticket.technician_name }))} from ${esc(business)}.</p>
-        <div class="actions" style="max-width:320px;margin:20px auto 0">
-          <a class="btn done" href="?rating=good">👍 Good</a>
-          <a class="btn working" href="?rating=bad">👎 Needs work</a>
+    : `<div class="card"><div class="card-body" style="padding:26px 22px">
+        <div style="text-align:center;margin-bottom:20px">
+          <span class="ref" style="display:inline-block;margin-bottom:10px">${esc(ref)}</span>
+          <h1 style="font-size:21px;margin:0 0 6px">How was our support?</h1>
+          <p>Handled by <strong>${esc(technicianName({ name: ticket.technician_name }))}</strong> · ${esc(business)}</p>
         </div>
+        <form method="post" action="/csat/${esc(ticket.id)}/${esc(ticket.csat_token)}" style="max-width:440px;margin:0 auto">
+          <label for="comment">Add a short comment</label>
+          <textarea id="comment" name="comment" rows="3" maxlength="600" placeholder="Share a quick note about the service you received"></textarea>
+          <div class="actions" style="grid-template-columns:1fr 1fr;margin-top:16px">
+            <button class="btn done" type="submit" name="rating" value="good">👍 Good</button>
+            <button class="btn working" type="submit" name="rating" value="bad">👎 Needs work</button>
+          </div>
+        </form>
       </div></div>`;
   return baseShell({ tenant, color, title: 'Rate support', bodyHtml, error });
 }

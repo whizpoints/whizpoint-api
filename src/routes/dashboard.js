@@ -19,7 +19,7 @@ import {
 import { listTechnicians, createTechnician, updateTechnician, deleteTechnician } from '../tickets/technicians.js';
 import { assignTicket, unassignTicket, sendTicketReply, setTicketStatus } from '../tickets/service.js';
 import { ticketEvents } from '../tickets/timeline.js';
-import { activeTokenForTicket } from '../tickets/tokens.js';
+import { activeTokenForTicket, customerLinkForTicket } from '../tickets/tokens.js';
 import { techniciansPage } from '../views/technicians-admin.js';
 import { isEmailConfigured, sendTestEmail, sendEmail } from '../email.js';
 import {
@@ -2078,11 +2078,12 @@ dashboardRouter.get('/tickets/:ticketRef', async (req, res, next) => {
     if (!ticket || !canSeeTicket(req, ticket)) {
       return res.redirect('/dashboard/tickets?err=' + encodeURIComponent('Ticket not found.'));
     }
-    const [{ staff, technicians }, tenant, events, activeLink, pendingNotifs] = await Promise.all([
+    const [{ staff, technicians }, tenant, events, activeLink, customerLink, pendingNotifs] = await Promise.all([
       loadTicketTechnicians(req.user.tenantId),
       one(`SELECT id, support_url, channel_url FROM tenants WHERE id = ?`, [req.user.tenantId]),
       ticketEvents(ticket.id, 100),
       activeTokenForTicket(ticket.id),
+      customerLinkForTicket(ticket.id),
       all(`SELECT kind, attempts, last_error, created_at FROM ticket_notifications WHERE ticket_id = ? AND sent_at IS NULL`, [ticket.id]),
     ]);
     return res.send(
@@ -2093,6 +2094,7 @@ dashboardRouter.get('/tickets/:ticketRef', async (req, res, next) => {
         staff,
         events,
         activeLink,
+        customerLink,
         pendingNotifications: pendingNotifs,
         canManageTickets: isTicketManager(req),
         query: req.query,
@@ -2108,7 +2110,7 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
     const page = Math.max(1, Number(req.query.page || 1) || 1);
     const limit = 25;
     const rawTab = String(req.query.tab || 'all').trim().toLowerCase();
-    const activeTab = ['unassigned', 'overdue', 'all'].includes(rawTab) ? rawTab : 'all';
+    const activeTab = ['unassigned', 'overdue', 'reviews', 'all'].includes(rawTab) ? rawTab : 'all';
     const filters = {
       status: String(req.query.status || '').trim(),
       priority: String(req.query.priority || '').trim(),
@@ -2134,6 +2136,8 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
     } else if (activeTab === 'overdue') {
       clauses.push(`t.status NOT IN ('resolved', 'closed') AND t.sla_due_at IS NOT NULL AND t.sla_due_at <= ?`);
       args.push(soonIsoStr);
+    } else if (activeTab === 'reviews') {
+      clauses.push(`t.csat IS NOT NULL`);
     }
     if (['new', 'open', 'in_progress', 'resolved', 'closed'].includes(filters.status)) {
       clauses.push('t.status = ?');
@@ -2179,6 +2183,9 @@ dashboardRouter.get('/tickets', async (req, res, next) => {
       unassigned: await count(`${visible} AND t.assigned_technician_id IS NULL AND t.assigned_user_id IS NULL AND t.status NOT IN ('resolved', 'closed')`),
       overdue: await count(`${visible} AND t.status NOT IN ('resolved', 'closed') AND t.sla_due_at IS NOT NULL AND t.sla_due_at <= ?`, [soonIsoStr]),
       strictOverdue: await count(`${visible} AND t.status NOT IN ('resolved', 'closed') AND t.sla_due_at IS NOT NULL AND t.sla_due_at <= ?`, [nowIsoStr]),
+      reviewsTotal: await count(`${visible} AND t.csat IS NOT NULL`),
+      reviewsGood: await count(`${visible} AND t.csat = 'good'`),
+      reviewsBad: await count(`${visible} AND t.csat = 'bad'`),
       pendingRetries: Number((await one(`SELECT COUNT(*) AS c FROM ticket_notifications WHERE tenant_id = ? AND sent_at IS NULL AND attempts < 10`, [req.user.tenantId]))?.c || 0),
     };
     return res.send(

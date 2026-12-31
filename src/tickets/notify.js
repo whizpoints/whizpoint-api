@@ -158,7 +158,14 @@ async function markNotificationSent(ticketId, kind) {
   }
 }
 
-/** Announces a new ticket in the tenant's selected WhatsApp group. */
+const RULE = '────────────────────';
+
+function labelCase(value) {
+  const s = String(value || '').replace(/_/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
+/** Announces a new ticket in the tenant's selected WhatsApp group (neat & compact). */
 export async function notifyGroupNewTicket({ tenant, ticket, skipRetryLog = false }) {
   const groupJid = String(tenant?.support_group_jid || '').trim();
   if (!isGroupJid(groupJid) || Number(tenant.group_ticket_notify) === 0) {
@@ -174,25 +181,33 @@ export async function notifyGroupNewTicket({ tenant, ticket, skipRetryLog = fals
 
   const ref = ticketRef(ticket);
   const links = groupLinks(ref, ticket.customer_phone || '', { claim: true });
-  const brief = trim(ticket.message, 500);
+  const brief = trim(ticket.message, 320);
   const body = [
-    `*NEW SUPPORT TICKET* ${ref}`,
+    '*New Support Ticket*',
+    `*Reference:* ${ref}`,
+    RULE,
     '',
-    `From: ${ticket.customer_name || 'Customer'}${ticket.customer_phone ? ` · ${displayPhone(ticket.customer_phone)}` : ''}`,
-    `Category: ${ticket.category || 'general'} · Priority: ${ticket.priority || 'normal'}`,
-    `Subject: ${ticket.subject}`,
-    `Message: ${brief}`,
-    `Opened: ${formatWhen(ticket.created_at, tenant.timezone)}`,
+    `*Customer:* ${ticket.customer_name || 'Customer'}`,
+    ticket.customer_phone ? `*Phone:* ${displayPhone(ticket.customer_phone)}` : '',
+    `*Category:* ${labelCase(ticket.category || 'general')}`,
+    `*Subject:* ${ticket.subject}`,
     '',
-    'Tap *Claim Ticket* (or reply CLAIM ' + ref + ') to take this ticket.',
-  ].join('\n');
+    '*Message*',
+    brief,
+    '',
+    RULE,
+    `Opened ${formatWhen(ticket.created_at, tenant.timezone)}`,
+  ]
+    .filter((line) => line !== undefined && line !== null)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
   const fallback = withLinks(body, links, ticket.customer_phone || '', `Assign: ${links.assign}\nClaim ticket: ${links.claimUrl}`);
 
   try {
     const waId = await deliver(session.id, groupJid, {
-      title: 'New Support Ticket',
+      title: `New Ticket - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
+      footer: `${businessName(tenant)} Support`,
       buttons: links.buttons,
       fallback,
     });
@@ -211,7 +226,7 @@ export async function notifyGroupNewTicket({ tenant, ticket, skipRetryLog = fals
 }
 
 /** Immediate WhatsApp confirmation to the customer when they submit the support page. */
-export async function notifyCustomerTicketReceived({ tenant, ticket, skipRetryLog = false }) {
+export async function notifyCustomerTicketReceived({ tenant, ticket, customerUrl = '', skipRetryLog = false }) {
   const session = await onlineSessionFor(tenant);
   const phone = normalizePhone(ticket.customer_phone);
   if (!phone) return { sent: false, reason: 'no_phone' };
@@ -222,24 +237,30 @@ export async function notifyCustomerTicketReceived({ tenant, ticket, skipRetryLo
     return { sent: false, reason: 'session_offline' };
   }
   const ref = ticketRef(ticket);
+  const link = customerUrl || supportPageUrl(tenant);
   const body = [
-    `*TICKET RECEIVED* ${ref}`,
+    '*Ticket Received*',
+    `*Reference:* ${ref}`,
+    RULE,
     '',
-    `Hi ${ticket.customer_name || 'there'},`,
+    `Hello ${ticket.customer_name || 'there'},`,
     '',
-    `We received your message about “${trim(ticket.subject, 120)}” and sent it straight to our support team.`,
-    'A technician will be assigned shortly and you will get another WhatsApp update with their name.',
+    `Thank you for contacting *${businessName(tenant)}*. We have received your request regarding *${trim(ticket.subject, 120)}*.`,
     '',
-    'Keep this reference handy: ' + ref,
+    'A technician will be assigned shortly and we will send you an update right here.',
+    '',
+    RULE,
+    customerUrl
+      ? 'Tap *Track & Reply* below to follow progress or add more details.'
+      : 'Our support team will reach out to you shortly.',
   ].join('\n');
-  const supportUrl = supportPageUrl(tenant);
   try {
     const waId = await deliver(session.id, phone, {
-      title: 'Ticket Received',
+      title: `Ticket Received - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
-      buttons: [{ type: 'cta_url', text: 'Support', url: supportUrl }],
-      fallback: `${body}\n\nSupport: ${supportUrl}`,
+      footer: `${businessName(tenant)} Support`,
+      buttons: [{ type: 'cta_url', text: customerUrl ? 'Track & Reply' : 'Support', url: link }],
+      fallback: `${body}\n\n${customerUrl ? 'Track & Reply' : 'Support'}: ${link}`,
     });
     await markNotificationSent(ticket.id, 'customer_confirm');
     await run(`UPDATE tickets SET confirmed_at = ? WHERE id = ?`, [nowIso(), ticket.id]);
@@ -256,119 +277,123 @@ export async function notifyCustomerTicketReceived({ tenant, ticket, skipRetryLo
 /* ------------------------- Assignment notifications ----------------------- */
 
 /**
- * Called when a ticket is assigned or claimed. Notifies the technician (with
- * their no-login link), the customer (with the technician's name) and the group
- * (with who assigned, when and the response duration).
+ * Called when a ticket is assigned or claimed. Notifies:
+ *  1. Technician (private no-login link + full message)
+ *  2. Customer (technician name + Track & Reply link)
+ *  3. Group (single concise assignment summary)
  */
-export async function notifyTicketAssigned({ tenant, ticket, technician, actor, slaMinutes, dueAt, tokenUrl }) {
+export async function notifyTicketAssigned({ tenant, ticket, technician, actor, slaMinutes, dueAt, tokenUrl, customerUrl = '' }) {
   const ref = ticketRef(ticket);
   const session = await onlineSessionFor(tenant);
   const groupJid = String(tenant?.support_group_jid || '').trim();
   const results = { technician: false, customer: false, group: false };
   const name = technicianName(technician);
   const reveal = Number(tenant.ticket_reveal_technician) !== 0;
-  const assigneeText = reveal ? name : 'our support team';
-  const slaText = dueAt
-    ? `Expected response by *${formatWhen(dueAt, tenant.timezone)}*${slaMinutes ? ` (within ${formatDuration(slaMinutes)})` : ''}.`
+  const assigneeText = reveal ? `*${name}*` : 'our support team';
+  const targetLine = dueAt
+    ? `${formatWhen(dueAt, tenant.timezone)}${slaMinutes ? ` (${formatDuration(slaMinutes)})` : ''}`
     : '';
 
-  // 1. Technician gets the full customer message + no-login update link.
+  // 1. Technician gets the full customer message + private update link.
   const techPhone = normalizePhone(technician?.whatsapp_phone);
   if (session && techPhone) {
     const customerPhone = normalizePhone(ticket.customer_phone);
-    const body = [
-      `*TICKET ASSIGNED TO YOU* ${ref}`,
+    const techBody = [
+      '*Ticket Assigned to You*',
+      `*Reference:* ${ref}`,
+      RULE,
       '',
-      `Hi ${name}, you have been assigned a support ticket from ${businessName(tenant)}.`,
+      [
+        `*Customer:* ${ticket.customer_name || 'Customer'}`,
+        customerPhone ? `*Phone:* ${displayPhone(customerPhone)}` : '',
+        `*Category:* ${labelCase(ticket.category || 'general')}`,
+        `*Subject:* ${ticket.subject}`,
+        targetLine ? `*Respond by:* ${targetLine}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
       '',
-      `Customer: ${ticket.customer_name || '—'}${customerPhone ? ` · ${displayPhone(customerPhone)}` : ''}`,
-      `Subject: ${ticket.subject}`,
-      `Category: ${ticket.category || 'general'} · Priority: ${ticket.priority || 'normal'}`,
-      `Message: ${trim(ticket.message, 650)}`,
-      slaText,
+      '*Message*',
+      trim(ticket.message, 550),
       '',
-      'Open the link below to reply to the customer or mark progress / resolved — no login needed.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+      RULE,
+      'Tap *Open Ticket* to reply or mark resolved. No login required.',
+    ].join('\n');
     const buttons = [];
     if (tokenUrl) buttons.push({ type: 'cta_url', text: 'Open Ticket', url: tokenUrl });
     else buttons.push({ type: 'cta_url', text: 'View Ticket', url: `${config.publicUrl}/dashboard/tickets/${ref}` });
     if (customerPhone) buttons.push({ type: 'cta_copy', text: 'Copy Phone', code: customerPhone });
     const fallback = [
-      body,
+      techBody,
       '',
-      tokenUrl ? `Open ticket (no login): ${tokenUrl}` : `View ticket: ${config.publicUrl}/dashboard/tickets/${ref}`,
-      customerPhone ? `Customer phone: ${customerPhone}` : '',
+      tokenUrl ? `Open ticket: ${tokenUrl}` : `View ticket: ${config.publicUrl}/dashboard/tickets/${ref}`,
+      customerPhone ? `Phone: ${customerPhone}` : '',
     ]
       .filter(Boolean)
       .join('\n');
-    const waId = await deliver(session.id, techPhone, {
-      title: 'Ticket Assigned',
-      body,
-      footer: `${businessName(tenant)} • Support`,
+    await deliver(session.id, techPhone, {
+      title: `Assigned - ${ref}`,
+      body: techBody,
+      footer: `${businessName(tenant)} Support`,
       buttons,
       fallback,
     });
     results.technician = true;
     await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'technician_notified', actor: actor || 'system', message: `Assignment sent to ${name} on WhatsApp.` });
-    void waId;
   }
 
-  // 2. Customer gets their copy naming the technician.
+  // 2. Customer gets technician's name + dedicated Track & Reply link.
   const customerPhone = normalizePhone(ticket.customer_phone);
   if (session && customerPhone) {
-    const supportUrl = supportPageUrl(tenant);
+    const link = customerUrl || supportPageUrl(tenant);
     const body = [
-      `*SUPPORT TICKET UPDATE* ${ref}`,
+      '*Ticket Assigned*',
+      `*Reference:* ${ref}`,
+      RULE,
       '',
       `Hello ${ticket.customer_name || 'there'},`,
       '',
-      `We have received your ticket “${trim(ticket.subject, 120)}” and assigned it to ${assigneeText}.`,
-      slaText,
+      `Your request has been assigned to ${assigneeText}.`,
+      targetLine ? `*Expected response:* ${targetLine}` : '',
       '',
-      'Reply on this WhatsApp chat any time to add more details.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+      RULE,
+      customerUrl
+        ? 'Tap *Track & Reply* below to follow progress or send a reply.'
+        : 'We will update you here as soon as there is progress.',
+    ].filter((line) => line !== undefined).join('\n').replace(/\n{3,}/g, '\n\n');
     await deliver(session.id, customerPhone, {
-      title: 'Ticket Assigned',
+      title: `Ticket Assigned - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
-      buttons: [{ type: 'cta_url', text: 'Support', url: supportUrl }],
-      fallback: `${body}\n\nSupport: ${supportUrl}`,
+      footer: `${businessName(tenant)} Support`,
+      buttons: [{ type: 'cta_url', text: customerUrl ? 'Track & Reply' : 'Support', url: link }],
+      fallback: `${body}\n\n${customerUrl ? 'Track & Reply' : 'Support'}: ${link}`,
     });
     results.customer = true;
-    await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'customer_notified', message: `Customer informed of assignment to ${assigneeText}.` });
+    await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'customer_notified', message: `Customer informed of assignment to ${reveal ? name : 'our support team'}.` });
   }
 
-  // 3. Group gets the audit-style update.
+  // 3. Group gets one clean, quiet assignment summary.
   if (session && isGroupJid(groupJid) && Number(tenant.group_assign_notify) !== 0) {
     const links = groupLinks(ref, ticket.customer_phone || '', { claim: false });
-    const body = [
-      `*TICKET ASSIGNED* ${ref}`,
-      '',
-      `Technician: ${name}${technician?.whatsapp_phone ? ` · ${displayPhone(technician.whatsapp_phone)}` : ''}`,
-      `Assigned by: ${actor || 'dashboard'} at ${formatWhen(new Date().toISOString(), tenant.timezone)}`,
-      dueAt
-        ? `Target response: ${formatWhen(dueAt, tenant.timezone)}${slaMinutes ? ` (${formatDuration(slaMinutes)})` : ''}`
-        : '',
-      `Customer: ${ticket.customer_name || '—'}${ticket.customer_phone ? ` · ${displayPhone(ticket.customer_phone)}` : ''}`,
-      `Subject: ${ticket.subject}`,
-      `Status: ${ticket.status || 'new'}`,
+    const details = [
+      `*Technician:* ${name}`,
+      `*Assigned by:* ${actor || 'dashboard'}`,
+      targetLine ? `*Target:* ${targetLine}` : '',
+      `*Customer:* ${ticket.customer_name || 'Customer'}`,
+      `*Subject:* ${ticket.subject}`,
     ]
       .filter(Boolean)
       .join('\n');
-    const waId = await deliver(session.id, groupJid, {
-      title: 'Ticket Assigned',
+    const body = ['*Ticket Assigned*', `*Reference:* ${ref}`, RULE, '', details].join('\n');
+    await deliver(session.id, groupJid, {
+      title: `Assigned - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
+      footer: `${businessName(tenant)} Support`,
       buttons: links.buttons,
       fallback: withLinks(body, links, ticket.customer_phone || ''),
     });
     results.group = true;
     await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'group_assignment_notified', actor: actor || 'system', message: `Group updated with assignment to ${name}.` });
-    void waId;
   }
 
   await audit(tenant.id, actor || 'system', 'ticket.assigned', {
@@ -380,26 +405,33 @@ export async function notifyTicketAssigned({ tenant, ticket, technician, actor, 
 
 /* ----------------------- Reminders, SLA and resolution -------------------- */
 
-/** Periodic "please update this ticket" WhatsApp reminder with a fresh link. */
+/** Quiet WhatsApp reminder reusing the technician's active link. */
 export async function notifyTechnicianReminder({ tenant, ticket, technician, tokenUrl, count }) {
   const session = await onlineSessionFor(tenant);
   const phone = normalizePhone(technician?.whatsapp_phone);
   if (!session || !phone || !tokenUrl) return { sent: false };
   const ref = ticketRef(ticket);
-  const body = [
-    `*TICKET REMINDER (${count || 1})* ${ref}`,
-    '',
-    `Hi ${technicianName(technician)}, ticket “${trim(ticket.subject, 100)}” for ${ticket.customer_name || 'your customer'} is still open.`,
-    ticket.sla_due_at ? `Response target: ${formatWhen(ticket.sla_due_at, tenant.timezone)}.` : '',
-    '',
-    'Open your ticket link to reply to the customer, mark progress or mark it resolved. You do not need to log in.',
+  const details = [
+    `*Customer:* ${ticket.customer_name || 'Customer'}`,
+    `*Subject:* ${ticket.subject}`,
+    ticket.sla_due_at ? `*Target:* ${formatWhen(ticket.sla_due_at, tenant.timezone)}` : '',
   ]
     .filter(Boolean)
     .join('\n');
+  const body = [
+    `*Open Ticket Reminder*`,
+    `*Reference:* ${ref}`,
+    RULE,
+    '',
+    details,
+    '',
+    RULE,
+    'This ticket is still open. Tap *Open Ticket* to reply or mark resolved.',
+  ].join('\n');
   await deliver(session.id, phone, {
-    title: 'Open Support Ticket',
+    title: `Reminder - ${ref}`,
     body,
-    footer: `${businessName(tenant)} • Support`,
+    footer: `${businessName(tenant)} Support`,
     buttons: [{ type: 'cta_url', text: 'Open Ticket', url: tokenUrl }],
     fallback: `${body}\n\nOpen ticket: ${tokenUrl}`,
   });
@@ -407,7 +439,7 @@ export async function notifyTechnicianReminder({ tenant, ticket, technician, tok
   return { sent: true };
 }
 
-/** Nudges the group when an assigned ticket passes its SLA target. */
+/** Single concise group nudge when an assigned ticket passes its SLA target. */
 export async function notifySlaOverdue({ tenant, ticket, technician }) {
   const session = await onlineSessionFor(tenant);
   const groupJid = String(tenant?.support_group_jid || '').trim();
@@ -415,19 +447,22 @@ export async function notifySlaOverdue({ tenant, ticket, technician }) {
   const ref = ticketRef(ticket);
   const links = groupLinks(ref, ticket.customer_phone || '', { claim: false });
   const body = [
-    `*SLA OVERDUE* ${ref}`,
+    '*SLA Overdue*',
+    `*Reference:* ${ref}`,
+    RULE,
     '',
-    `Assigned to: ${technicianName(technician)}`,
-    `Target was: ${formatWhen(ticket.sla_due_at, tenant.timezone)}`,
-    `Subject: ${ticket.subject}`,
-    `Status: ${ticket.status || 'new'}`,
+    `*Technician:* ${technicianName(technician)}`,
+    `*Due was:* ${formatWhen(ticket.sla_due_at, tenant.timezone)}`,
+    `*Customer:* ${ticket.customer_name || 'Customer'}`,
+    `*Subject:* ${ticket.subject}`,
     '',
-    'Please follow up or reassign to another technician.',
+    RULE,
+    'Please follow up or reassign this ticket.',
   ].join('\n');
   await deliver(session.id, groupJid, {
-    title: 'SLA Overdue',
+    title: `SLA Overdue - ${ref}`,
     body,
-    footer: `${businessName(tenant)} • Support`,
+    footer: `${businessName(tenant)} Support`,
     buttons: links.buttons,
     fallback: withLinks(body, links, ticket.customer_phone || ''),
   });
@@ -436,40 +471,45 @@ export async function notifySlaOverdue({ tenant, ticket, technician }) {
   return { sent: true };
 }
 
-/** Sends a technician/admin reply to the customer and updates the group. */
-export async function notifyTicketReply({ tenant, ticket, text, actor, technician }) {
+/**
+ * Sends a technician/admin reply directly to the customer (with their Track & Reply link).
+ * Does NOT spam the support group — replies are logged in the ticket timeline.
+ */
+export async function notifyTicketReply({ tenant, ticket, text, actor, technician, customerUrl = '' }) {
   const session = await onlineSessionFor(tenant);
   const phone = normalizePhone(ticket.customer_phone);
   const clean = String(text || '').trim().slice(0, 2000);
   if (!session || !phone || !clean) return { sent: false };
   const ref = ticketRef(ticket);
-  const greeting = ticket.customer_name ? `Hi ${ticket.customer_name}, ` : 'Hello, ';
-  const customerText = `${greeting}about your ticket “${ticket.subject}” (${ref}):\n\n${clean}\n\n— ${technicianName(technician) === 'our technician' ? businessName(tenant) : technicianName(technician)}`;
-  const waId = await manager.sendText(session.id, phone, customerText);
+  const reveal = Number(tenant.ticket_reveal_technician) !== 0;
+  const sender = reveal && technicianName(technician) !== 'our technician' ? technicianName(technician) : businessName(tenant);
+  const body = [
+    '*Support Reply*',
+    `*Reference:* ${ref}`,
+    RULE,
+    '',
+    clean,
+    '',
+    `*From:* ${sender}`,
+    '',
+    RULE,
+    customerUrl
+      ? 'Tap *View & Reply* below to continue this conversation.'
+      : 'Thank you for your patience.',
+  ].join('\n');
+  const link = customerUrl || supportPageUrl(tenant);
+  const waId = await deliver(session.id, phone, {
+    title: `Reply - ${ref}`,
+    body,
+    footer: `${businessName(tenant)} Support`,
+    buttons: [{ type: 'cta_url', text: customerUrl ? 'View & Reply' : 'Support', url: link }],
+    fallback: `${body}\n\n${customerUrl ? 'View & Reply' : 'Support'}: ${link}`,
+  });
   await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'reply_out', actor: actor || 'system', message: clean });
-
-  const groupJid = String(tenant?.support_group_jid || '').trim();
-  if (isGroupJid(groupJid) && Number(tenant.group_assign_notify) !== 0) {
-    const links = groupLinks(ref, ticket.customer_phone || '', { claim: false });
-    const body = [
-      `*TICKET REPLY SENT* ${ref}`,
-      `By: ${actor || technicianName(technician)}`,
-      `To: ${ticket.customer_name || 'Customer'}`,
-      `Message: ${trim(clean, 450)}`,
-    ].join('\n');
-    await deliver(session.id, groupJid, {
-      title: 'Ticket Reply Sent',
-      body,
-      footer: `${businessName(tenant)} • Support`,
-      buttons: links.buttons,
-      fallback: withLinks(body, links, ticket.customer_phone || ''),
-    }).catch((error) => console.warn('[tickets] group reply update failed:', error.message));
-    await recordTicketEvent({ tenantId: tenant.id, ticketId: ticket.id, type: 'group_reply_notified', actor: actor || 'system', message: 'Group updated with customer reply.' });
-  }
   return { sent: true, waId };
 }
 
-/** customer replied on WhatsApp -> timeline + technician/group heads-up. */
+/** Customer replied via their /c/<token> link -> timeline + assigned technician ping (no group spam). */
 export async function notifyCustomerInbound({ tenant, ticket, text, tokenUrl }) {
   const ref = ticketRef(ticket);
   const clean = String(text || '').trim().slice(0, 2000);
@@ -483,89 +523,96 @@ export async function notifyCustomerInbound({ tenant, ticket, text, tokenUrl }) 
   const techPhone = normalizePhone(technician?.whatsapp_phone);
   if (techPhone && tokenUrl) {
     const body = [
-      `*CUSTOMER REPLIED* ${ref}`,
+      '*Customer Reply*',
+      `*Reference:* ${ref}`,
+      RULE,
       '',
-      `${ticket.customer_name || 'Customer'}: ${trim(clean, 500)}`,
+      `*Customer:* ${ticket.customer_name || 'Customer'}`,
       '',
-      'Open your ticket link to reply or mark progress (no login needed).',
+      trim(clean, 450),
+      '',
+      RULE,
+      'Tap *Open Ticket* to respond.',
     ].join('\n');
     await deliver(session.id, techPhone, {
-      title: 'Customer Replied',
+      title: `Customer Reply - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
+      footer: `${businessName(tenant)} Support`,
       buttons: [{ type: 'cta_url', text: 'Open Ticket', url: tokenUrl }],
       fallback: `${body}\n\nOpen ticket: ${tokenUrl}`,
-    }).catch(() => {});
-  }
-  const groupJid = String(tenant?.support_group_jid || '').trim();
-  if (isGroupJid(groupJid) && Number(tenant.group_assign_notify) !== 0) {
-    const links = groupLinks(ref, ticket.customer_phone || '', { claim: false });
-    const body = `*CUSTOMER REPLY* ${ref}\n${ticket.customer_name || 'Customer'}: ${trim(clean, 400)}`;
-    await deliver(session.id, groupJid, {
-      title: 'Customer Reply',
-      body,
-      footer: `${businessName(tenant)} • Support`,
-      buttons: links.buttons,
-      fallback: withLinks(body, links, ticket.customer_phone || ''),
     }).catch(() => {});
   }
   return { sent: true };
 }
 
-/** Status/progress change posted to the customer and group. */
+/**
+ * Status/progress change posted to the customer.
+ * Group is only pinged on resolution/closure to keep the group calm and readable.
+ * Note: Only the CSAT rating buttons use thumbs emojis, per user preference.
+ */
 export async function notifyStatusChange({ tenant, ticket, status, actor, technician, csatUrl }) {
   const session = await onlineSessionFor(tenant);
   if (!session) return { sent: false };
   const ref = ticketRef(ticket);
   const customerPhone = normalizePhone(ticket.customer_phone);
+  const isDone = status === 'resolved' || status === 'closed';
   const labels = {
-    in_progress: 'We are now working on your ticket.',
-    resolved: 'Your ticket has been marked as resolved.',
-    closed: 'Your ticket has been closed.',
-    open: 'Your ticket has been reopened.',
-    new: 'Your ticket has been received.',
+    in_progress: 'Our team is actively working on your request.',
+    resolved: 'Your support request has been resolved.',
+    closed: 'Your support ticket has been closed.',
+    open: 'Your support ticket has been reopened.',
+    new: 'Your support request has been received.',
   };
-  const line = labels[status] || `Ticket status is now ${status.replace('_', ' ')}.`;
+  const line = labels[status] || `Your ticket status is now ${labelCase(status)}.`;
   const reveal = Number(tenant.ticket_reveal_technician) !== 0;
-  const who = reveal && technician ? ` by ${technicianName(technician)}` : '';
+  const who = reveal && technician ? `\n*Handled by:* ${technicianName(technician)}` : '';
 
   if (customerPhone) {
     const body = [
-      `*TICKET UPDATE* ${ref}`,
+      isDone ? '*Ticket Resolved*' : '*Ticket Update*',
+      `*Reference:* ${ref}`,
+      RULE,
       '',
-      `Hi ${ticket.customer_name || 'there'}, ${line}${who}`,
-      status === 'resolved' || status === 'closed'
-        ? 'Thank you for contacting us. Let us know if you need anything else.'
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+      `Hello ${ticket.customer_name || 'there'},`,
+      '',
+      `${line}${who}`,
+      isDone ? `\n${RULE}\nHow was our support? Tap below to leave a quick rating and comment.` : '',
+    ].join('\n').replace(/\n{3,}/g, '\n\n').trim();
     const buttons = [];
-    if ((status === 'resolved' || status === 'closed') && csatUrl) {
+    if (isDone && csatUrl) {
       buttons.push({ type: 'cta_url', text: '👍 Good', url: `${csatUrl}?rating=good` });
       buttons.push({ type: 'cta_url', text: '👎 Needs work', url: `${csatUrl}?rating=bad` });
     } else {
       buttons.push({ type: 'cta_url', text: 'Support', url: supportPageUrl(tenant) });
     }
     await deliver(session.id, customerPhone, {
-      title: 'Ticket Update',
+      title: `Ticket ${isDone ? 'Resolved' : 'Update'} - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
+      footer: `${businessName(tenant)} Support`,
       buttons,
       fallback: `${body}\n\n${buttons.map((b) => `${b.text}: ${b.url}`).join('\n')}`,
     });
   }
 
+  // Keep the group quiet: only announce resolution/closure.
   const groupJid = String(tenant?.support_group_jid || '').trim();
-  if (isGroupJid(groupJid) && Number(tenant.group_assign_notify) !== 0) {
+  if (isDone && isGroupJid(groupJid) && Number(tenant.group_assign_notify) !== 0) {
     const links = groupLinks(ref, ticket.customer_phone || '', { claim: false });
-    const body = `*TICKET ${status.replace('_', ' ').toUpperCase()}* ${ref}\nBy: ${actor || technicianName(technician)}\nTechnician: ${technicianName(technician)}\nCustomer: ${ticket.customer_name || '—'}`;
+    const body = [
+      '*Ticket Resolved*',
+      `*Reference:* ${ref}`,
+      RULE,
+      '',
+      `*Resolved by:* ${actor || technicianName(technician)}`,
+      `*Customer:* ${ticket.customer_name || 'Customer'}`,
+      `*Subject:* ${ticket.subject}`,
+    ].join('\n');
     await deliver(session.id, groupJid, {
-      title: 'Ticket Status Update',
+      title: `Resolved - ${ref}`,
       body,
-      footer: `${businessName(tenant)} • Support`,
-      buttons: links.buttons,
-      fallback: withLinks(body, links, ticket.customer_phone || ''),
+      footer: `${businessName(tenant)} Support`,
+      buttons: [links.buttons[0]],
+      fallback: withLinks(body, links, ''),
     }).catch(() => {});
   }
   return { sent: true };

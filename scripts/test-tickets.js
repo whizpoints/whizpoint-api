@@ -41,13 +41,14 @@ const {
   recordCsat,
   csatUrlFor,
 } = await import('../src/tickets/service.js');
-const { resolveTicketToken, activeTokenForTicket } = await import('../src/tickets/tokens.js');
+const { resolveTicketToken, activeTokenForTicket, resolveCustomerToken } = await import('../src/tickets/tokens.js');
 const { ticketEvents } = await import('../src/tickets/timeline.js');
 const { processReminders } = await import('../src/tickets/worker.js');
 const { supportPage } = await import('../src/views/support.js');
 const { techniciansPage } = await import('../src/views/technicians-admin.js');
-const { technicianTicketPage, technicianClaimedPage, csatPage } = await import('../src/views/technician.js');
+const { technicianTicketPage, technicianClaimedPage, customerTicketPage, csatPage } = await import('../src/views/technician.js');
 const { sessionPage, ticketsPage, ticketDetailPage } = await import('../src/views/pages.js');
+const { renderMessage } = await import('../src/messages/render.js');
 
 await initDb();
 
@@ -160,12 +161,13 @@ assert.deepEqual(
 );
 assert.equal(groupMsg.rendered.buttons[0].url, `${config.publicUrl}/dashboard/tickets/TKT-A1B2C3D4`);
 assert.equal(groupMsg.rendered.buttons[2].code, '254740841168');
-assert.match(confirmMsg.rendered.body, /TICKET RECEIVED/);
+assert.match(confirmMsg.rendered.body, /We have received your request/);
 assert.match(confirmMsg.rendered.body, /TKT-A1B2C3D4/);
+assert.doesNotMatch(confirmMsg.rendered.body, /[\uD83C-\uDBFF][\uDC00-\uDFFF]/, 'No emojis in ticket confirmation');
 const confirmedTicket = await one(`SELECT confirmed_at FROM tickets WHERE id = ?`, [ticket.id]);
 assert.ok(confirmedTicket.confirmed_at);
 
-// 3-way assignment: technician (no-login link) + customer + group.
+// 3-way assignment: technician (no-login link) + customer (Track & Reply link) + group.
 sent.length = 0;
 const assignA = await assignTicket({
   tenantId,
@@ -178,13 +180,38 @@ assert.equal(assignA.ok, true);
 assert.deepEqual(assignA.results, { technician: true, customer: true, group: true });
 assert.equal(sent.length, 3);
 assert.equal(sent[0].target, '254740841168'); // tech A
-assert.match(sent[0].rendered.body, /TICKET ASSIGNED TO YOU/);
+assert.match(sent[0].rendered.body, /Ticket Assigned to You/);
+assert.doesNotMatch(sent[0].rendered.body, /[\uD83C-\uDBFF][\uDC00-\uDFFF]/, 'No emojis in tech message');
 assert.match(sent[0].rendered.buttons[0].url, /\/t\//);
 assert.match(sent[1].rendered.body, /Kelvin O\./); // customer
 assert.match(sent[1].rendered.body, /2 hours/);
+assert.match(sent[1].rendered.buttons[0].url, /\/c\//); // customer tracking/reply link
 assert.equal(sent[2].target, groupJid); // group
 assert.match(sent[2].rendered.body, /Kelvin O\./);
 assert.match(sent[2].rendered.body, /admin@whizpoint\.app/);
+
+// Regression check: running the reminder worker immediately after assignment
+// MUST NOT revoke or invalidate the technician's first link!
+sent.length = 0;
+await processReminders();
+assert.equal(sent.length, 0, 'Freshly assigned ticket must not trigger an immediate reminder');
+const stillValidFirst = await resolveTicketToken(assignA.token);
+assert.ok(!stillValidFirst.error, 'First link must stay valid right after assignment');
+
+// Even when a reminder IS due, it must REUSE the active link instead of revoking it.
+await run(`UPDATE ticket_access_tokens SET last_reminder_at = ? WHERE ticket_id = ? AND revoked_at IS NULL`, [
+  new Date(Date.now() - 4 * 3600_000).toISOString(),
+  ticket.id,
+]);
+await processReminders();
+assert.equal(sent.length, 1, 'Due reminder should notify technician once');
+assert.equal(sent[0].rendered.buttons[0].url, assignA.url, 'Reminder must reuse the technician original link');
+assert.ok(!(await resolveTicketToken(assignA.token)).error, 'First link stays valid after reminder');
+
+// Customer tracking token resolves cleanly.
+const custToken = assignA.customerUrl.split('/c/')[1];
+const custResolved = await resolveCustomerToken(decodeURIComponent(custToken));
+assert.ok(!custResolved.error && custResolved.ticket.id === ticket.id);
 
 // Verify token is stored hashed + encrypted (no plaintext raw_token).
 const tokenRow = await one(`SELECT * FROM ticket_access_tokens WHERE ticket_id = ? AND revoked_at IS NULL`, [ticket.id]);
@@ -219,7 +246,7 @@ await run(`UPDATE ticket_access_tokens SET expires_at = ? WHERE ticket_id = ? AN
   ticket.id,
 ]);
 
-// Reply + resolve flow generates valid CSAT URL (no undefined ticket id!) and revokes active token.
+// Reply should notify customer directly with Track & Reply link and NOT spam the group.
 const currentTicket = await one(`SELECT * FROM tickets WHERE id = ?`, [ticket.id]);
 sent.length = 0;
 const replyRes = await sendTicketReply({
@@ -230,7 +257,20 @@ const replyRes = await sendTicketReply({
   technician: techBRes.technician,
 });
 assert.equal(replyRes.ok, true);
-assert.match(sent[0].text, /on my way now/);
+assert.equal(sent.length, 1, 'Reply must only go to the customer, not spam the group');
+assert.match(sent[0].rendered.body, /on my way now/);
+assert.match(sent[0].rendered.buttons[0].url, /\/c\//);
+
+// Marking in_progress notifies customer only (no group spam).
+sent.length = 0;
+await setTicketStatus({
+  tenantId,
+  ticket: await one(`SELECT * FROM tickets WHERE id = ?`, [ticket.id]),
+  status: 'in_progress',
+  actor: 'Mary Njeri',
+  technician: techBRes.technician,
+});
+assert.ok(!sent.some((m) => m.target === groupJid), 'in_progress must not spam the support group');
 
 sent.length = 0;
 const resolveRes = await setTicketStatus({
@@ -241,6 +281,7 @@ const resolveRes = await setTicketStatus({
   technician: techBRes.technician,
 });
 assert.equal(resolveRes.ok, true);
+assert.ok(sent.some((m) => m.target === groupJid), 'resolved should post one clean closure line to the group');
 assert.equal((await resolveTicketToken(assignB.token)).error, 'resolved');
 const resolvedTicket = await one(`SELECT * FROM tickets WHERE id = ?`, [ticket.id]);
 assert.ok(resolvedTicket.csat_token && resolvedTicket.resolved_at);
@@ -250,9 +291,10 @@ assert.match(csatUrl, new RegExp(`/csat/${ticket.id}/`));
 const custResolveMsg = sent.find((m) => m.target === '254740841168');
 assert.ok(custResolveMsg.rendered.buttons[0].url.includes('?rating=good'));
 
-// CSAT works once and blocks duplicate voting.
-const csat1 = await recordCsat({ ticketId: ticket.id, token: resolvedTicket.csat_token, rating: 'good' });
+// CSAT works once with optional comment and blocks duplicate voting.
+const csat1 = await recordCsat({ ticketId: ticket.id, token: resolvedTicket.csat_token, rating: 'good', comment: 'Super fast fix!' });
 assert.equal(csat1.ok, true);
+assert.equal(csat1.ticket.csat_comment, 'Super fast fix!');
 const csat2 = await recordCsat({ ticketId: ticket.id, token: resolvedTicket.csat_token, rating: 'bad' });
 assert.equal(csat2.ok, false);
 
@@ -321,6 +363,54 @@ assert.match(claimedHtml, /claimed/);
 
 const csatHtml = csatPage({ tenant, ticket: { ...resolvedTicket, technician_name: 'Mary Njeri' }, rating: null });
 assert.match(csatHtml, /Good/);
+assert.match(csatHtml, /Add a short comment/);
+
+const custPageHtml = customerTicketPage({
+  tenant,
+  ticket: { ...ticket, status: 'open', assigned_technician_id: techBRes.technician.id },
+  technician: techBRes.technician,
+  events,
+  query: {},
+  url: assignB.customerUrl,
+});
+assert.match(custPageHtml, /Reply to this ticket/);
+assert.doesNotMatch(custPageHtml, /SLA overdue nudge posted/);
+
+const reviewsHtml = ticketsPage({
+  user,
+  rows: [{ ...csat1.ticket, technician_name: 'Mary Njeri' }],
+  staff: [],
+  technicians: activeTechs,
+  filters: { status: '', priority: '', assignee: '', tab: 'reviews' },
+  stats: { total: 1, newCount: 0, openCount: 0, resolvedCount: 1, unassigned: 0, overdue: 0, reviewsTotal: 1, reviewsGood: 1, reviewsBad: 0 },
+  canManageTickets: true,
+  query: {},
+  page: 1,
+  hasNext: false,
+});
+assert.match(reviewsHtml, /Customer Reviews/);
+assert.match(reviewsHtml, /Super fast fix!/);
+assert.match(reviewsHtml, /100%/);
+
+// Check upgraded invoice & receipt formatting.
+const invRendered = renderMessage({
+  type: 'invoice',
+  data: { customer_name: 'Amina', amount: 2500, invoice_ref: 'INV-100', due_date: '10 Jan 2027', package: '20 Mbps' },
+  tenant,
+  messageId: 'm_1',
+});
+assert.match(invRendered.body, /Invoice/);
+assert.match(invRendered.body, /KES 2,500/);
+const recRendered = renderMessage({
+  type: 'receipt',
+  data: { customer_name: 'Amina', amount: 2500, receipt_number: 'RCP-900', invoice_ref: 'INV-100' },
+  tenant,
+  messageId: 'm_2',
+});
+assert.match(recRendered.body, /Payment Receipt/);
+assert.match(recRendered.body, /RCP-900/);
+assert.doesNotMatch(invRendered.body, /[\uD83C-\uDBFF][\uDC00-\uDFFF]/, 'No emojis in invoice');
+assert.doesNotMatch(recRendered.body, /[\uD83C-\uDBFF][\uDC00-\uDFFF]/, 'No emojis in receipt');
 
 const sessionHtml = sessionPage({
   user,
@@ -365,13 +455,15 @@ const detailHtml = ticketDetailPage({
   staff: [],
   events,
   activeLink,
+  customerLink: assignB.customerUrl,
   canManageTickets: true,
   query: { assign: '1' },
 });
 assert.match(detailHtml, /Ticket timeline/);
 assert.match(detailHtml, /Mary Njeri/);
 assert.match(detailHtml, /Copy link/);
-assert.match(detailHtml, /Good rating/);
+assert.match(detailHtml, /Customer Track &amp; Reply link/);
+assert.match(detailHtml, /Super fast fix!/);
 
 await client.close();
 try {

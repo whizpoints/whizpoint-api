@@ -1763,6 +1763,7 @@ export function ticketDetailPage({
   staff = [],
   events = [],
   activeLink = null,
+  customerLink = '',
   pendingNotifications = [],
   canManageTickets = true,
   query = {},
@@ -1908,11 +1909,22 @@ export function ticketDetailPage({
             ${ticket.assigned_by ? `<p style="margin:6px 0"><strong>Assigned by:</strong> ${escapeHtml(ticket.assigned_by)}</p>` : ''}
             ${ticket.confirmed_at ? `<p style="margin:6px 0"><strong>Customer confirmed:</strong> ${escapeHtml(formatWhen(ticket.confirmed_at, tz))}</p>` : ''}
             ${ticket.resolved_at ? `<p style="margin:6px 0"><strong>Resolved:</strong> ${escapeHtml(formatWhen(ticket.resolved_at, tz))}</p>` : ''}
+            ${ticket.csat ? `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:${ticket.csat === 'good' ? '#ecfdf3;border:1px solid #abefc6' : '#fffbeb;border:1px solid #fde68a'}">
+              <div style="font-weight:700;font-size:13px">${ticket.csat === 'good' ? '👍 Rated Good' : '👎 Needs work'}${ticket.csat_at ? ` <span class="muted" style="font-weight:400;font-size:11.5px">· ${escapeHtml(formatWhen(ticket.csat_at, tz))}</span>` : ''}</div>
+              ${ticket.csat_comment ? `<div style="font-size:13px;margin-top:4px;color:#344054;white-space:pre-wrap">“${escapeHtml(ticket.csat_comment)}”</div>` : ''}
+            </div>` : ''}
             ${canManageTickets && activeLink?.url ? `<div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid var(--line)">
               <div class="muted" style="font-size:11.5px;margin-bottom:6px">Technician no-login link (scoped to this ticket only)</div>
               <div class="btn-row">
                 <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(activeLink.url)}" data-label="Copy link">Copy link</button>
                 <a class="btn btn-ghost btn-sm" href="${escapeHtml(activeLink.url)}" target="_blank" rel="noreferrer">Open</a>
+              </div>
+            </div>` : ''}
+            ${canManageTickets && customerLink ? `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid var(--line)">
+              <div class="muted" style="font-size:11.5px;margin-bottom:6px">Customer Track &amp; Reply link</div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(customerLink)}" data-label="Copy link">Copy link</button>
+                <a class="btn btn-ghost btn-sm" href="${escapeHtml(customerLink)}" target="_blank" rel="noreferrer">Open</a>
               </div>
             </div>` : ''}
             ${canManageTickets ? `<form method="post" action="${escapeHtml(url)}/delete" style="margin-top:14px" data-confirm="Delete this ticket? This cannot be undone." data-confirm-label="Delete ticket" data-confirm-danger="1">
@@ -1972,23 +1984,42 @@ export function ticketsPage({
     </form>`;
   };
 
+  const isReviewsTab = activeTab === 'reviews';
+  const reviewsPct = stats.reviewsTotal ? Math.round((Number(stats.reviewsGood || 0) / Number(stats.reviewsTotal)) * 100) : null;
+
   const rowsHtml = rows.length
-    ? rows
-        .map((ticket) => {
-          const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
-          const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
-          const state = ticketColorState(ticket);
-          return `<tr style="cursor:pointer;border-left:4px solid ${state.color}" data-ticket-row="${escapeHtml(href)}">
-            <td class="nowrap">${escapeHtml(fmtDate(ticket.created_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">${escapeHtml(ref)}</span></td>
-            <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span></td>
-            <td><a href="${escapeHtml(href)}" style="font-weight:700;text-decoration:none">${escapeHtml(ticket.subject)}</a><br /><span class="muted" style="font-size:12px">${escapeHtml(String(ticket.message || '').replace(/\s+/g, ' ').slice(0, 85))}${String(ticket.message || '').length > 85 ? '…' : ''}</span></td>
-            <td><span class="pill" style="background:${state.tint};color:${state.text};border-color:${state.color}44">${escapeHtml(state.label)}</span><br /><span class="muted" style="font-size:11px">${escapeHtml(ticket.status.replace('_', ' '))}${ticket.priority && ticket.priority !== 'normal' ? ` · ${escapeHtml(ticket.priority)}` : ''}</span></td>
-            <td>${quickAssignForm(ticket, ref)}${ticket.sla_due_at ? `<div class="muted" style="font-size:11px;margin-top:4px">due ${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</div>` : ''}</td>
-            <td class="right"><a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a></td>
-          </tr>`;
-        })
-        .join('')
-    : `<tr><td colspan="6"><div class="empty">No tickets match this filter. Share your support page link from Settings and customers can raise tickets there.</div></td></tr>`;
+    ? isReviewsTab
+      ? rows
+          .map((ticket) => {
+            const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
+            const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
+            const good = ticket.csat === 'good';
+            return `<tr style="cursor:pointer;border-left:4px solid ${good ? '#10b981' : '#f59e0b'}" data-ticket-row="${escapeHtml(href)}">
+              <td class="nowrap">${escapeHtml(ticket.csat_at ? fmtDate(ticket.csat_at, user.tenant.timezone) : fmtDate(ticket.updated_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">${escapeHtml(ref)}</span></td>
+              <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span></td>
+              <td><a href="${escapeHtml(href)}" style="font-weight:700;text-decoration:none">${escapeHtml(ticket.subject)}</a>${ticket.csat_comment ? `<br /><span style="font-size:12.5px;color:#344054">“${escapeHtml(ticket.csat_comment)}”</span>` : '<br /><span class="muted" style="font-size:12px">No written comment</span>'}</td>
+              <td><span class="pill" style="background:${good ? '#ecfdf3;color:#067647;border-color:#abefc6' : '#fffbeb;color:#92400e;border-color:#fde68a'}">${good ? '👍 Good' : '👎 Needs work'}</span></td>
+              <td>${escapeHtml(ticketAssigneeLabel(ticket))}</td>
+              <td class="right"><a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a></td>
+            </tr>`;
+          })
+          .join('')
+      : rows
+          .map((ticket) => {
+            const ref = `TKT-${String(ticket.id).slice(0, 8).toUpperCase()}`;
+            const href = `/dashboard/tickets/${encodeURIComponent(ref)}`;
+            const state = ticketColorState(ticket);
+            return `<tr style="cursor:pointer;border-left:4px solid ${state.color}" data-ticket-row="${escapeHtml(href)}">
+              <td class="nowrap">${escapeHtml(fmtDate(ticket.created_at, user.tenant.timezone))}<br /><span class="mono muted" style="font-size:11px">${escapeHtml(ref)}</span></td>
+              <td><strong>${escapeHtml(ticket.customer_name || '—')}</strong><br /><span class="mono muted" style="font-size:12px">${escapeHtml(displayPhone(ticket.customer_phone || ''))}</span></td>
+              <td><a href="${escapeHtml(href)}" style="font-weight:700;text-decoration:none">${escapeHtml(ticket.subject)}</a><br /><span class="muted" style="font-size:12px">${escapeHtml(String(ticket.message || '').replace(/\s+/g, ' ').slice(0, 85))}${String(ticket.message || '').length > 85 ? '…' : ''}</span></td>
+              <td><span class="pill" style="background:${state.tint};color:${state.text};border-color:${state.color}44">${escapeHtml(state.label)}</span><br /><span class="muted" style="font-size:11px">${escapeHtml(ticket.status.replace('_', ' '))}${ticket.priority && ticket.priority !== 'normal' ? ` · ${escapeHtml(ticket.priority)}` : ''}${ticket.csat ? ` · ${ticket.csat === 'good' ? '👍' : '👎'}` : ''}</span></td>
+              <td>${quickAssignForm(ticket, ref)}${ticket.sla_due_at ? `<div class="muted" style="font-size:11px;margin-top:4px">due ${escapeHtml(formatWhen(ticket.sla_due_at, user.tenant.timezone))}</div>` : ''}</td>
+              <td class="right"><a class="btn btn-ghost btn-sm" href="${escapeHtml(href)}">Open &rarr;</a></td>
+            </tr>`;
+          })
+          .join('')
+    : `<tr><td colspan="6"><div class="empty">${isReviewsTab ? 'No customer reviews yet. When a ticket is resolved, customers receive a one-tap rating link on WhatsApp.' : 'No tickets match this filter. Share your support page link from Settings and customers can raise tickets there.'}</div></td></tr>`;
 
   const cardsHtml = rows.length
     ? rows
@@ -2066,6 +2097,7 @@ export function ticketsPage({
           <p class="card-sub" style="margin:4px 0 0">Colour-coded by urgency. Assign a technician in one click — technician, customer, and support group are updated on WhatsApp automatically.</p>
         </div>
         <div class="btn-row">
+          <a class="btn btn-ghost btn-sm" href="/dashboard/tickets?tab=reviews">Reviews (${stats.reviewsTotal || 0})</a>
           ${canManageTickets ? `<a class="btn btn-sm" href="/dashboard/technicians">Technicians (${technicians.length})</a>` : `<span class="pill">Read-only</span>`}
         </div>
       </div>
@@ -2081,6 +2113,7 @@ export function ticketsPage({
         <div class="tkt-tabs" style="margin-bottom:0">
           ${tabLink('unassigned', 'Unassigned', stats.unassigned, '#ef4444')}
           ${tabLink('overdue', 'Overdue / due soon', stats.overdue || 0, '#f59e0b')}
+          ${tabLink('reviews', reviewsPct != null ? `Reviews (${reviewsPct}%)` : 'Reviews', stats.reviewsTotal || 0, '#10b981')}
           ${tabLink('all', 'All tickets', stats.total, '#2563eb')}
         </div>
         <div class="tkt-legend">
@@ -2104,9 +2137,9 @@ export function ticketsPage({
       </div>
 
       <div class="card">
-        <div class="split"><div><h2>Tickets</h2><p class="card-sub" style="margin:0">Page ${page} · ${rows.length} shown · click any ticket to open its timeline</p></div><span class="pill">${stats.total} total</span></div>
+        <div class="split"><div><h2>${isReviewsTab ? 'Customer Reviews' : 'Tickets'}</h2><p class="card-sub" style="margin:0">${isReviewsTab ? `${stats.reviewsGood || 0} positive · ${stats.reviewsBad || 0} needs work${reviewsPct != null ? ` · ${reviewsPct}% satisfaction` : ''}` : `Page ${page} · ${rows.length} shown · click any ticket to open its timeline`}</p></div><span class="pill">${isReviewsTab ? `${stats.reviewsTotal || 0} reviews` : `${stats.total} total`}</span></div>
         <div class="table-wrap tkt-table-wrap" style="margin-top:12px"><table>
-          <thead><tr><th>Received</th><th>Customer</th><th>Ticket</th><th>Status</th><th>Assigned to</th><th></th></tr></thead>
+          <thead><tr><th>${isReviewsTab ? 'Rated' : 'Received'}</th><th>Customer</th><th>${isReviewsTab ? 'Ticket &amp; comment' : 'Ticket'}</th><th>${isReviewsTab ? 'Rating' : 'Status'}</th><th>${isReviewsTab ? 'Technician' : 'Assigned to'}</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table></div>
         <div class="tkt-cards" style="margin-top:12px">${cardsHtml}</div>

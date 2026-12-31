@@ -65,6 +65,7 @@ export function buildContext(type, data, tenant) {
   ctx.support_url =
     text(data?.support_url) || text(tenant?.support_url) || text(tenant?.supportUrl) || (tenant ? supportPageUrl(tenant) : '');
   ctx.channel_url = text(data?.channel_url) || text(tenant?.channel_url) || text(tenant?.channelUrl) || '';
+  ctx.website = text(data?.website) || text(tenant?.website) || '';
   ctx.amount_formatted = formatAmount(data?.amount);
   ctx.title = TITLES[type] || 'Message';
   return ctx;
@@ -86,120 +87,154 @@ export function collectPlaceholders(body) {
   return [...found];
 }
 
+const RULE = '────────────────────';
+
+function joinSections(parts) {
+  return parts
+    .filter((p) => p !== null && p !== undefined)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function defaultBody(type, ctx) {
   const hello = ctx.customer_name ? `Hello ${ctx.customer_name},` : 'Hello,';
   const amount = ctx.amount_formatted || ctx.amount || '';
   const business = ctx.business_name;
+  const website = ctx.website ? String(ctx.website).replace(/^https?:\/\//i, '').replace(/\/+$/, '') : '';
 
   switch (type) {
     case 'invoice': {
-      const lines = [
-        `*INVOICE* ${ctx.invoice_ref ? `— ${ctx.invoice_ref}` : ''}`,
+      const details = [
+        `*Amount due:* ${amount}`,
+        ctx.package ? `*Package:* ${ctx.package}` : null,
+        ctx.due_date ? `*Due date:* ${ctx.due_date}` : null,
+        ctx.account_ref ? `*Account:* ${ctx.account_ref}` : null,
+      ].filter(Boolean);
+      return joinSections([
+        '*Invoice*',
+        ctx.invoice_ref ? `*Reference:* ${ctx.invoice_ref}` : null,
+        RULE,
         '',
         hello,
         '',
-      ];
-      if (ctx.package) lines.push(`Package: ${ctx.package}`);
-      lines.push(`Amount due: *${amount}*`);
-      if (ctx.due_date) lines.push(`Due date: ${ctx.due_date}`);
-      if (ctx.account_ref) lines.push(`Account: ${ctx.account_ref}`);
-      lines.push('');
-      lines.push(
+        `Your invoice from *${business}* is ready.`,
+        '',
+        details.join('\n'),
+        '',
+        RULE,
         ctx.pay_link
-          ? 'Tap *Pay Now* to pay securely with M-Pesa.'
+          ? 'Tap *Pay Now* below to pay securely with M-Pesa.'
           : `Tap *Pay Now* to pay with M-Pesa, or reply *PAY ${ctx.invoice_ref || ''}*.`,
-      );
-      return lines.join('\n');
+        website ? `*Website:* ${website}` : null,
+      ]);
     }
     case 'receipt': {
-      const lines = [
-        '*PAYMENT RECEIVED*',
+      const details = [
+        `*Amount paid:* ${amount}`,
+        ctx.package ? `*Package:* ${ctx.package}` : null,
+        ctx.invoice_ref ? `*Invoice:* ${ctx.invoice_ref}` : null,
+        ctx.account_ref ? `*Account:* ${ctx.account_ref}` : null,
+        ctx.payment_date ? `*Date:* ${ctx.payment_date}` : null,
+        ctx.service_status ? `*Service status:* ${ctx.service_status}` : null,
+      ].filter(Boolean);
+      return joinSections([
+        '*Payment Receipt*',
+        ctx.receipt_number ? `*Receipt No:* ${ctx.receipt_number}` : null,
+        RULE,
         '',
         hello,
         '',
-        'We have received your payment successfully.',
+        `Thank you for your payment to *${business}*.`,
         '',
-        `Receipt No: *${ctx.receipt_number}*`,
-        `Amount: *${amount}*`,
-      ];
-      if (ctx.invoice_ref) lines.push(`Invoice: ${ctx.invoice_ref}`);
-      if (ctx.account_ref) lines.push(`Account: ${ctx.account_ref}`);
-      if (ctx.package) lines.push(`Package: ${ctx.package}`);
-      if (ctx.payment_date) lines.push(`Payment date: ${ctx.payment_date}`);
-      if (ctx.service_status) lines.push(`Service status: ${ctx.service_status}`);
-      lines.push('', 'Thank you for your payment.');
-      return lines.join('\n');
+        details.join('\n'),
+        '',
+        RULE,
+        'Please keep this receipt for your records.',
+        website ? `*Website:* ${website}` : null,
+      ]);
     }
     case 'expiry_reminder': {
-      const lines = [
-        '*RENEWAL REMINDER*',
+      const details = [
+        `*Renewal amount:* ${amount}`,
+        ctx.invoice_ref ? `*Invoice:* ${ctx.invoice_ref}` : null,
+        ctx.account_ref ? `*Account:* ${ctx.account_ref}` : null,
+      ].filter(Boolean);
+      return joinSections([
+        '*Renewal Reminder*',
+        RULE,
         '',
         hello,
         '',
-        `Your ${ctx.package || 'internet'} package expires on *${ctx.expiry_date}*.`,
+        `Your *${ctx.package || 'internet'}* package expires on *${ctx.expiry_date}*.`,
         '',
-        `Renew for *${amount}* to stay connected.`,
-      ];
-      if (ctx.invoice_ref) lines.push(`Invoice: ${ctx.invoice_ref}`);
-      if (ctx.account_ref) lines.push(`Account: ${ctx.account_ref}`);
-      lines.push('');
-      lines.push(
+        details.join('\n'),
+        '',
+        RULE,
         ctx.pay_link
-          ? 'Tap *Pay Now* to renew securely with M-Pesa.'
+          ? 'Tap *Pay Now* below to renew and stay connected.'
           : `Tap *Pay Now* to renew, or reply *PAY ${ctx.invoice_ref || ''}*.`,
-      );
-      return lines.join('\n');
+      ]);
     }
     case 'suspended': {
-      const lines = [
-        '*SERVICE SUSPENDED*',
+      const details = [
+        amount ? `*Balance due:* ${amount}` : null,
+        ctx.invoice_ref ? `*Invoice:* ${ctx.invoice_ref}` : null,
+        ctx.account_ref ? `*Account:* ${ctx.account_ref}` : null,
+      ].filter(Boolean);
+      return joinSections([
+        '*Service Suspended*',
+        RULE,
         '',
         hello,
         '',
-        `Your internet service has been suspended${ctx.reason ? `: ${ctx.reason}` : '.'}`,
+        `Your service has been suspended${ctx.reason ? `: ${ctx.reason}` : '.'}`,
+        details.length ? `\n${details.join('\n')}` : null,
         '',
-      ];
-      if (amount) lines.push(`Outstanding: *${amount}*`);
-      if (ctx.invoice_ref) lines.push(`Invoice: ${ctx.invoice_ref}`);
-      if (ctx.account_ref) lines.push(`Account: ${ctx.account_ref}`);
-      lines.push('');
-      if (ctx.invoice_ref) {
-        lines.push(
-          ctx.pay_link
+        RULE,
+        ctx.invoice_ref
+          ? ctx.pay_link
             ? 'Tap *Pay Now* to restore your connection.'
-            : `Tap *Pay Now* to restore your connection, or reply *PAY ${ctx.invoice_ref}*.`,
-        );
-      } else {
-        lines.push('Reply *SUPPORT* and our team will help you restore your connection.');
-      }
-      return lines.join('\n');
+            : `Tap *Pay Now* to restore your connection, or reply *PAY ${ctx.invoice_ref}*.`
+          : 'Reply *SUPPORT* and our team will help restore your connection.',
+      ]);
     }
     case 'reconnected': {
-      const lines = [
-        '*SERVICE RESTORED* ✅',
+      const details = [
+        ctx.package ? `*Package:* ${ctx.package}` : null,
+        ctx.valid_until ? `*Valid until:* ${ctx.valid_until}` : null,
+        ctx.invoice_ref ? `*Invoice:* ${ctx.invoice_ref}` : null,
+      ].filter(Boolean);
+      return joinSections([
+        '*Service Restored*',
+        RULE,
         '',
         hello,
         '',
-        'Your internet service has been restored and is ready to use.',
-      ];
-      if (ctx.package) lines.push(`Package: ${ctx.package}`);
-      if (ctx.valid_until) lines.push(`Valid until: ${ctx.valid_until}`);
-      if (ctx.invoice_ref) lines.push(`Invoice: ${ctx.invoice_ref}`);
-      lines.push('', 'Thank you.');
-      return lines.join('\n');
+        `Your *${business}* connection is active and ready to use.`,
+        details.length ? `\n${details.join('\n')}` : null,
+        '',
+        RULE,
+        'Thank you for staying with us.',
+      ]);
     }
     case 'welcome': {
-      const lines = [
-        `*WELCOME TO ${String(business).toUpperCase()}* 👋`,
+      const details = [
+        ctx.account_ref ? `*Account:* ${ctx.account_ref}` : null,
+        ctx.valid_until ? `*Valid until:* ${ctx.valid_until}` : null,
+      ].filter(Boolean);
+      return joinSections([
+        `*Welcome to ${business}*`,
+        RULE,
         '',
         hello,
         '',
-        `Your ${ctx.package || 'internet'} account is ready.`,
-      ];
-      if (ctx.account_ref) lines.push(`Account: ${ctx.account_ref}`);
-      if (ctx.valid_until) lines.push(`Valid until: ${ctx.valid_until}`);
-      lines.push('', 'Reply *SUPPORT* any time you need help.');
-      return lines.join('\n');
+        `Your *${ctx.package || 'internet'}* account is now active.`,
+        details.length ? `\n${details.join('\n')}` : null,
+        '',
+        RULE,
+        'Reply *SUPPORT* anytime you need assistance.',
+      ]);
     }
     case 'custom':
     default:

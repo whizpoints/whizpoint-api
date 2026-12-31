@@ -12,38 +12,6 @@ import {
 } from '../payments/flow.js';
 import { supportPageUrl } from '../messages/render.js';
 import { config } from '../config.js';
-import { notifyCustomerInbound } from '../tickets/notify.js';
-import { activeTokenForTicket } from '../tickets/tokens.js';
-
-/**
- * Finds the newest open ticket for this customer phone (created from the
- * support page) and threads their WhatsApp reply into it. Returns true when the
- * message was consumed as a ticket reply.
- */
-async function handleTicketReplyText({ tenantId, phone, raw }) {
-  const ticket = await one(
-    `SELECT * FROM tickets
-      WHERE tenant_id = ? AND customer_phone = ? AND status NOT IN ('resolved','closed')
-      ORDER BY created_at DESC LIMIT 1`,
-    [tenantId, phone],
-  );
-  if (!ticket) return false;
-  const tenant = await one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
-  if (!tenant) return false;
-  const tokenRow = await activeTokenForTicket(ticket.id);
-  const tokenUrl = tokenRow?.url || '';
-  await run(
-    `UPDATE tickets SET status = CASE WHEN status = 'new' THEN 'open' ELSE status END, updated_at = ? WHERE id = ?`,
-    [nowIso(), ticket.id],
-  );
-  await notifyCustomerInbound({
-    tenant,
-    ticket: { ...ticket, customer_phone: phone },
-    text: raw,
-    tokenUrl,
-  }).catch((error) => console.warn('[tickets] inbound relay failed:', error.message));
-  return true;
-}
 
 const PAYMENT_TYPES = ['invoice', 'expiry_reminder', 'suspended'];
 const ACTION_MAP = { pay_now: 'pay_now_clicked', cancel: 'cancel_clicked' };
@@ -330,11 +298,9 @@ export async function handleInbound({ sessionId, tenantId, msg }) {
 
   // If this chat is in the middle of a payment, a typed phone number starts the
   // STK push and CANCEL closes the flow.
+  // Note: normal customer WhatsApp texts are intentionally NOT intercepted as
+  // ticket replies — customers reply via their dedicated /c/<token> ticket link.
   if (await handlePaymentText({ tenantId, sessionId, fromPhone: phone, text: raw })) return;
-
-  // Any other text from a customer with an open ticket threads into that ticket
-  // (technician + group are notified) instead of being silently dropped.
-  if (await handleTicketReplyText({ tenantId, phone, raw })) return;
 
   if (/^CANCEL$/i.test(raw)) {
     const message = await findMessageForPhone(tenantId, phone, null, false);

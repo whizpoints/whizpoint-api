@@ -1,6 +1,6 @@
 import { config } from '../config.js';
 import { one, all, run, nowIso } from '../db.js';
-import { issueTicketToken, tokensDueForReminder } from './tokens.js';
+import { issueTicketToken, activeTokenForTicket, ensureCustomerToken, tokensDueForReminder } from './tokens.js';
 import {
   notifyTechnicianReminder,
   notifySlaOverdue,
@@ -38,7 +38,12 @@ async function processReminders() {
         continue;
       }
       const result = job.kind === 'customer_confirm'
-        ? await notifyCustomerTicketReceived({ tenant, ticket, skipRetryLog: true })
+        ? await notifyCustomerTicketReceived({
+            tenant,
+            ticket,
+            customerUrl: (await ensureCustomerToken({ tenantId: job.tenant_id, ticketId: job.ticket_id }))?.url || '',
+            skipRetryLog: true,
+          })
         : await notifyGroupNewTicket({ tenant, ticket, skipRetryLog: true });
       if (result.sent || result.reason === 'no_group' || result.reason === 'no_phone') {
         await run(`UPDATE ticket_notifications SET sent_at = ?, last_error = NULL, updated_at = ? WHERE id = ?`, [nowIso(), nowIso(), job.id]);
@@ -65,19 +70,32 @@ async function processReminders() {
       const ticket = await one(`SELECT * FROM tickets WHERE id = ? AND tenant_id = ?`, [row.ticket_id, row.tenant_id]);
       if (!tenant || !technician || !ticket) continue;
 
-      // Every reminder carries a fresh link (old one is revoked on reissue), so
-      // the 72-hour lifetime resets with each reminder until the ticket resolves.
-      const renewed = await issueTicketToken({
-        tenantId: row.tenant_id,
-        ticketId: row.ticket_id,
-        technicianId: row.technician_id,
-      });
-      const url = renewed?.url || '';
-      if (!url) continue;
-      await run(
-        `UPDATE ticket_access_tokens SET last_reminder_at = ? WHERE ticket_id = ? AND revoked_at IS NULL`,
-        [nowIso(), row.ticket_id],
-      );
+      // Reuse the existing active link so the technician's first link NEVER
+      // becomes invalid after a reminder. Extend its expiry while open; only
+      // mint a fresh token if the previous one expired or is missing.
+      const existing = await activeTokenForTicket(row.ticket_id);
+      let url = existing?.url || '';
+      const nextExpiry = new Date(Date.now() + Math.max(1, config.technicianTokenTtlHours) * 3600 * 1000).toISOString();
+      if (url) {
+        await run(
+          `UPDATE ticket_access_tokens
+              SET last_reminder_at = ?, expires_at = ?, reminder_count = ?
+            WHERE token_hash = ? AND revoked_at IS NULL`,
+          [nowIso(), nextExpiry, (row.reminder_count || 0) + 1, row.token_hash],
+        );
+      } else {
+        const renewed = await issueTicketToken({
+          tenantId: row.tenant_id,
+          ticketId: row.ticket_id,
+          technicianId: row.technician_id,
+        });
+        url = renewed?.url || '';
+        if (!url) continue;
+        await run(
+          `UPDATE ticket_access_tokens SET last_reminder_at = ?, reminder_count = ? WHERE ticket_id = ? AND revoked_at IS NULL`,
+          [nowIso(), (row.reminder_count || 0) + 1, row.ticket_id],
+        );
+      }
       await run(
         `UPDATE tickets SET last_technician_reminder_at = ?, reminder_count = ? WHERE id = ?`,
         [nowIso(), (row.reminder_count || 0) + 1, row.ticket_id],

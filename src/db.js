@@ -358,7 +358,10 @@ const TICKET_COLUMNS = [
   ['sla_nudged_at', 'TEXT'],
   ['csat', 'TEXT'],
   ['csat_at', 'TEXT'],
+  ['csat_comment', 'TEXT'],
   ['csat_token', 'TEXT'],
+  ['customer_token_hash', 'TEXT'],
+  ['customer_token_cipher', 'TEXT'],
 ];
 
 const TICKET_TOKEN_COLUMNS = [

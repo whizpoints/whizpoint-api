@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { one, run, nowIso, audit } from '../db.js';
 import { randomToken } from '../crypto.js';
 import { findTechnician } from './technicians.js';
-import { issueTicketToken, revokeTicketTokens } from './tokens.js';
+import { issueTicketToken, revokeTicketTokens, ensureCustomerToken } from './tokens.js';
 import { recordTicketEvent } from './timeline.js';
 import {
   SLA_OPTIONS,
@@ -36,13 +36,14 @@ export async function assignTicket({ tenantId, ticket, technicianId, actor, slaM
   const dueAt = new Date(Date.now() + duration * 60 * 1000).toISOString();
   const nextStatus = ticket.status === 'new' || isResolvedStatus(ticket.status) ? 'open' : ticket.status;
   const tokenInfo = await issueTicketToken({ tenantId, ticketId: ticket.id, technicianId: technician.id });
+  const customerInfo = await ensureCustomerToken({ tenantId, ticketId: ticket.id });
 
   await run(
     `UPDATE tickets
         SET assigned_technician_id = ?, assigned_at = ?, sla_minutes = ?, sla_due_at = ?,
             assigned_by = ?, assign_notified_at = ?, status = ?, updated_at = ?,
             last_technician_reminder_at = ?, reminder_count = 0, sla_nudged_at = NULL,
-            resolved_at = NULL, csat_token = NULL, csat = NULL, csat_at = NULL
+            resolved_at = NULL, csat_token = NULL, csat = NULL, csat_at = NULL, csat_comment = NULL
       WHERE id = ? AND tenant_id = ?`,
     [
       technician.id, stamp, duration, dueAt, actor || 'dashboard', stamp, nextStatus, stamp,
@@ -61,8 +62,9 @@ export async function assignTicket({ tenantId, ticket, technicianId, actor, slaM
     slaMinutes: duration,
     dueAt,
     tokenUrl: tokenInfo?.url,
+    customerUrl: customerInfo?.url,
   });
-  return { ok: true, technician, token: tokenInfo?.token, url: tokenInfo?.url, results };
+  return { ok: true, technician, token: tokenInfo?.token, url: tokenInfo?.url, customerUrl: customerInfo?.url, results };
 }
 
 /** Sends a reply to the customer from the dashboard or a technician's no-login link. */
@@ -88,7 +90,15 @@ export async function sendTicketReply({ tenantId, ticket, text, actor, technicia
     await revokeTicketTokens(ticket.id);
     await recordTicketEvent({ tenantId, ticketId: ticket.id, type: 'resolved', actor: actor || 'system', message: `Marked ${nextStatus}.` });
   }
-  const results = await notifyTicketReply({ tenant, ticket: { ...ticket, status: nextStatus }, text: clean, actor, technician });
+  const customerInfo = await ensureCustomerToken({ tenantId, ticketId: ticket.id });
+  const results = await notifyTicketReply({
+    tenant,
+    ticket: { ...ticket, status: nextStatus },
+    text: clean,
+    actor,
+    technician,
+    customerUrl: customerInfo?.url,
+  });
   if (nextStatus !== ticket.status) {
     await recordTicketEvent({ tenantId, ticketId: ticket.id, type: 'status_change', actor: actor || 'system', message: `Status: ${ticket.status} → ${nextStatus}.` });
   }
@@ -146,22 +156,23 @@ export async function unassignTicket({ tenantId, ticket, actor }) {
   return { ok: true };
 }
 
-export async function recordCsat({ ticketId, token, rating }) {
+export async function recordCsat({ ticketId, token, rating, comment = '' }) {
   const good = rating === 'good' || rating === '1' || rating === '5';
   const value = good ? 'good' : 'bad';
+  const cleanComment = String(comment || '').trim().slice(0, 600) || null;
   const updated = await run(
-    `UPDATE tickets SET csat = ?, csat_at = ? WHERE id = ? AND csat_token = ? AND csat IS NULL`,
-    [value, nowIso(), ticketId, String(token || '')],
+    `UPDATE tickets SET csat = ?, csat_at = ?, csat_comment = ? WHERE id = ? AND csat_token = ? AND csat IS NULL`,
+    [value, nowIso(), cleanComment, ticketId, String(token || '')],
   );
   if (!updated.rowsAffected) return { ok: false, error: 'This rating link is invalid or has already been used.' };
   const ticket = await one(`SELECT * FROM tickets WHERE id = ?`, [ticketId]);
   await recordTicketEvent({
     tenantId: ticket.tenant_id, ticketId, type: 'csat',
     actor: ticket.customer_name || ticket.customer_phone || 'customer',
-    message: `Customer rating: ${value === 'good' ? '👍 Good' : '👎 Needs work'}.`,
+    message: `Customer rating: ${value === 'good' ? '👍 Good' : '👎 Needs work'}${cleanComment ? ` — “${cleanComment}”` : ''}.`,
   });
-  await audit(ticket.tenant_id, 'customer', 'ticket.csat', { id: ticketId, ref: ticketRef(ticket), rating: value });
-  return { ok: true, ticket, rating: value };
+  await audit(ticket.tenant_id, 'customer', 'ticket.csat', { id: ticketId, ref: ticketRef(ticket), rating: value, comment: cleanComment });
+  return { ok: true, ticket, rating: value, comment: cleanComment };
 }
 
 export { OPEN_STATUSES, ALL_STATUSES };

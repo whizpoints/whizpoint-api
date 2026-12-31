@@ -6,6 +6,10 @@ export function technicianLinkUrl(token) {
   return `${config.publicUrl}/t/${encodeURIComponent(token)}`;
 }
 
+export function customerLinkUrl(token) {
+  return `${config.publicUrl}/c/${encodeURIComponent(token)}`;
+}
+
 export async function revokeTicketTokens(ticketId, reason = 'reassigned') {
   await run(
     `UPDATE ticket_access_tokens SET revoked_at = ? WHERE ticket_id = ? AND revoked_at IS NULL`,
@@ -23,14 +27,66 @@ export async function issueTicketToken({ tenantId, ticketId, technicianId }) {
   const token = randomToken(24);
   const expiresAt = new Date(Date.now() + Math.max(1, config.technicianTokenTtlHours) * 3600 * 1000).toISOString();
   const tokenCipher = encryptString(token, config.encryptionKey);
+  const stamp = nowIso();
   await revokeTicketTokens(ticketId);
   await run(
     `INSERT INTO ticket_access_tokens
        (token_hash, raw_token, token_cipher, tenant_id, ticket_id, technician_id, expires_at, revoked_at, last_reminder_at, reminder_count, created_at)
-     VALUES (?, NULL, ?, ?, ?, ?, ?, NULL, NULL, 0, ?)`,
-    [sha256Hex(token), tokenCipher, tenantId, ticketId, technicianId, expiresAt, nowIso()],
+     VALUES (?, NULL, ?, ?, ?, ?, ?, NULL, ?, 0, ?)`,
+    [sha256Hex(token), tokenCipher, tenantId, ticketId, technicianId, expiresAt, stamp, stamp],
   );
   return { token, url: technicianLinkUrl(token), expiresAt };
+}
+
+/** Ensures a ticket has a persistent, hashed + encrypted customer tracking/reply link (/c/<token>). */
+export async function ensureCustomerToken({ tenantId, ticketId }) {
+  if (!tenantId || !ticketId) return null;
+  const row = await one(
+    `SELECT customer_token_hash, customer_token_cipher FROM tickets WHERE id = ? AND tenant_id = ?`,
+    [ticketId, tenantId],
+  );
+  if (!row) return null;
+  if (row.customer_token_cipher) {
+    try {
+      const existing = decryptString(row.customer_token_cipher, config.encryptionKey);
+      if (existing) return { token: existing, url: customerLinkUrl(existing) };
+    } catch {
+      // fall through and regenerate
+    }
+  }
+  const token = randomToken(20);
+  await run(
+    `UPDATE tickets SET customer_token_hash = ?, customer_token_cipher = ? WHERE id = ? AND tenant_id = ?`,
+    [sha256Hex(token), encryptString(token, config.encryptionKey), ticketId, tenantId],
+  );
+  return { token, url: customerLinkUrl(token) };
+}
+
+export async function customerLinkForTicket(ticketId) {
+  if (!ticketId) return '';
+  const row = await one(`SELECT customer_token_cipher FROM tickets WHERE id = ?`, [ticketId]);
+  if (!row?.customer_token_cipher) return '';
+  try {
+    const token = decryptString(row.customer_token_cipher, config.encryptionKey);
+    return token ? customerLinkUrl(token) : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function resolveCustomerToken(token) {
+  const clean = String(token || '').trim();
+  if (!clean || clean.length > 200) return { error: 'invalid' };
+  const ticket = await one(`SELECT * FROM tickets WHERE customer_token_hash = ?`, [sha256Hex(clean)]);
+  if (!ticket) return { error: 'invalid' };
+  const [tenant, technician] = await Promise.all([
+    one(`SELECT * FROM tenants WHERE id = ?`, [ticket.tenant_id]),
+    ticket.assigned_technician_id
+      ? one(`SELECT id, name FROM technicians WHERE id = ? AND tenant_id = ?`, [ticket.assigned_technician_id, ticket.tenant_id])
+      : null,
+  ]);
+  if (!tenant) return { error: 'invalid' };
+  return { ticket, tenant, technician, url: customerLinkUrl(clean) };
 }
 
 export async function activeTokenForTicket(ticketId) {
@@ -91,9 +147,10 @@ export async function tokensDueForReminder(now = new Date()) {
       WHERE tat.revoked_at IS NULL
         AND tc.active = 1
         AND t.status NOT IN ('resolved','closed')
-        AND (tat.last_reminder_at IS NULL OR tat.last_reminder_at <= ?)
+        AND ((tat.last_reminder_at IS NOT NULL AND tat.last_reminder_at <= ?)
+             OR (tat.last_reminder_at IS NULL AND tat.created_at <= ?))
       ORDER BY tat.created_at ASC
       LIMIT 100`,
-    [cutoff],
+    [cutoff, cutoff],
   );
 }

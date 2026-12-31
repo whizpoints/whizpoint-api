@@ -235,11 +235,24 @@ function cardSvg({ tenant, type, data }) {
     .map((line, index) => `<text x="${PAD}" y="${noteTop + index * 34}" font-size="21" fill="${muted}">${xml(line)}</text>`)
     .join('');
 
-  const footerY = 1292;
+  const promoTop = Math.min(1148, noteTop + noteLines.length * 34 + 34);
+  const channelText = clean(tenant?.channel_url || tenant?.website || '');
+  const promoHeading = type === 'receipt' ? 'Thank you for choosing ' + business : 'Fast, reliable service you can count on';
+  const promoSub = channelText
+    ? `Follow updates & offers · ${channelText.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+    : `Need help or want to upgrade your plan? Reply SUPPORT anytime.`;
+  const promoCard = `
+    <rect x="${PAD}" y="${promoTop}" width="${WIDTH - PAD * 2}" height="106" rx="22" fill="${accent}" fill-opacity="0.06" stroke="${accent}" stroke-opacity="0.18" stroke-width="1.5"/>
+    <rect x="${PAD}" y="${promoTop}" width="6" height="106" rx="3" fill="#c8951b"/>
+    <text x="${PAD + 30}" y="${promoTop + 44}" font-size="22" font-weight="700" fill="${ink}">${xml(wrap(promoHeading, 46, 1)[0] || promoHeading)}</text>
+    <text x="${PAD + 30}" y="${promoTop + 78}" font-size="18" fill="${muted}">${xml(wrap(promoSub, 62, 1)[0] || promoSub)}</text>
+  `;
+
+  const footerY = 1296;
   const footer = `
     <line x1="${PAD}" y1="${footerY}" x2="${WIDTH - PAD}" y2="${footerY}" stroke="${line}" stroke-width="1.5"/>
-    <text x="${WIDTH / 2}" y="${footerY + 46}" font-size="20" fill="${muted}" text-anchor="middle">${xml(contacts || business)}</text>
-    <text x="${WIDTH / 2}" y="${footerY + 82}" font-size="16" fill="#9aa7bd" text-anchor="middle">${xml(business)} · A Whizpoint document</text>
+    <text x="${WIDTH / 2}" y="${footerY + 46}" font-size="20" font-weight="600" fill="${ink}" text-anchor="middle">${xml(contacts || business)}</text>
+    <text x="${WIDTH / 2}" y="${footerY + 80}" font-size="16" fill="#9aa7bd" text-anchor="middle">Powered by Whizpoint · Instant WhatsApp billing &amp; receipts</text>
   `;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
@@ -252,6 +265,10 @@ function cardSvg({ tenant, type, data }) {
     <linearGradient id="hero" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="${accent}"/>
       <stop offset="1" stop-color="${accentDark}"/>
+    </linearGradient>
+    <linearGradient id="goldBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#c8951b"/>
+      <stop offset="1" stop-color="#f6d67f"/>
     </linearGradient>
     <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
@@ -270,7 +287,8 @@ function cardSvg({ tenant, type, data }) {
 
   <g clip-path="url(#card)">
     <rect x="40" y="40" width="${WIDTH - 80}" height="372" fill="url(#hero)"/>
-    <circle cx="930" cy="96" r="190" fill="#ffffff" fill-opacity="0.06"/>
+    <rect x="40" y="404" width="${WIDTH - 80}" height="8" fill="url(#goldBar)"/>
+    <circle cx="930" cy="96" r="190" fill="#ffffff" fill-opacity="0.07"/>
     <circle cx="1000" cy="40" r="130" fill="#ffffff" fill-opacity="0.05"/>
 
     <text x="${PAD}" y="142" font-size="44" font-weight="700" fill="#ffffff">${xml(wrap(business, 26, 1)[0] || business)}</text>
@@ -292,6 +310,7 @@ function cardSvg({ tenant, type, data }) {
   ${details}
   ${totalPanel}
   ${note}
+  ${promoCard}
   ${footer}
 </svg>`;
 }
