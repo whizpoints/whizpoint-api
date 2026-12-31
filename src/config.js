@@ -50,6 +50,9 @@ export const config = {
   isProd,
   port,
   publicUrl: resolvePublicUrl(),
+  // Serve brand assets from a CDN/static host by default to avoid app bandwidth.
+  // Set BRAND_ASSET_BASE_URL="" to serve from this app's /brand route.
+  brandAssetBaseUrl: (process.env.BRAND_ASSET_BASE_URL ?? 'https://cdn.jsdelivr.net/gh/whizpoints/whizpoint-api@main/public/brand').replace(/\/+$/, ''),
   databaseUrl: process.env.TURSO_DATABASE_URL || 'file:./data/whizpoint.db',
   databaseToken: process.env.TURSO_AUTH_TOKEN || '',
   encryptionKey: secretFromEnv('ENCRYPTION_KEY', 'encryption-key'),
@@ -86,3 +89,8 @@ export const config = {
 
 export const APP_NAME = 'Whizpoint';
 export const APP_TAGLINE = 'WhatsApp Messaging API';
+
+/** Absolute or root-relative URL for a public brand asset. */
+export function brandAsset(file) {
+  return config.brandAssetBaseUrl ? `${config.brandAssetBaseUrl}/${file}` : `/brand/${file}`;
+}

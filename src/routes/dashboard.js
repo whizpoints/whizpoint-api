@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { config, APP_NAME } from '../config.js';
+import { config, APP_NAME, brandAsset } from '../config.js';
 import { one, all, run, nowIso, newId, audit } from '../db.js';
 import { encryptJson, randomApiKey, randomToken, sha256Hex, hashPassword } from '../crypto.js';
 import multer from 'multer';
@@ -181,7 +181,7 @@ dashboardRouter.post('/team/:id/reset-link', async (req, res, next) => {
         const r = await sendEmail({
           to: target.email,
           subject: `${APP_NAME} password reset link`,
-          html: `<img src="${config.publicUrl}/brand/logo.png" alt="${APP_NAME}" width="144" height="48" style="display:block;height:44px;width:auto;border:0" /><p>An administrator generated a password reset link for your ${APP_NAME} account.</p><p><a href="${url}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>This link expires in 1 hour. Or copy this URL: ${url}</p>`,
+          html: `<img src="${brandAsset('logo.png')}" alt="${APP_NAME}" width="144" height="48" style="display:block;height:44px;width:auto;border:0" /><p>An administrator generated a password reset link for your ${APP_NAME} account.</p><p><a href="${url}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>This link expires in 1 hour. Or copy this URL: ${url}</p>`,
           text: `Reset your password: ${url} (expires in 1 hour)`,
         });
         emailed = Boolean(r?.ok !== false);

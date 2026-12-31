@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { config, APP_NAME } from './src/config.js';
+import { config, APP_NAME, brandAsset } from './src/config.js';
 import { initDb, all, one, run, nowIso, newId, audit } from './src/db.js';
 import { hashPassword, verifyPassword, randomToken, sha256Hex } from './src/crypto.js';
 import {
@@ -69,8 +69,13 @@ export function buildApp() {
   });
 
   const brandDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public', 'brand');
+  // Keep /brand as a local fallback; HTML pages and emails point to the CDN by
+  // default so repeat asset traffic does not consume Render bandwidth.
   app.use('/brand', express.static(brandDir, { maxAge: '7d', immutable: false }));
-  app.get('/favicon.ico', (req, res) => res.sendFile(path.join(brandDir, 'favicon.ico')));
+  app.get('/favicon.ico', (req, res) => {
+    if (config.brandAssetBaseUrl) return res.redirect(302, brandAsset('favicon.ico'));
+    return res.sendFile(path.join(brandDir, 'favicon.ico'));
+  });
 
   // Public API. CORS is open because authentication is carried by the API key,
   // and calls are expected to originate from customer servers.
@@ -386,7 +391,7 @@ export function buildApp() {
           await sendEmail({
             to: user.email,
             subject: `${APP_NAME} password reset`,
-            html: `<img src="${config.publicUrl}/brand/logo.png" alt="${APP_NAME}" width="144" height="48" style="display:block;height:44px;width:auto;border:0" /><p>We received a request to reset your ${APP_NAME} password.</p><p><a href="${resetUrl}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>This link expires in 1 hour. If you did not request this, ignore this email.</p><p style="color:#666;font-size:12px">Or copy this link: ${resetUrl}</p>`,
+            html: `<img src="${brandAsset('logo.png')}" alt="${APP_NAME}" width="144" height="48" style="display:block;height:44px;width:auto;border:0" /><p>We received a request to reset your ${APP_NAME} password.</p><p><a href="${resetUrl}" style="display:inline-block;padding:10px 16px;background:#1d4ed8;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>This link expires in 1 hour. If you did not request this, ignore this email.</p><p style="color:#666;font-size:12px">Or copy this link: ${resetUrl}</p>`,
             text: `Reset your ${APP_NAME} password: ${resetUrl} (expires in 1 hour)`,
           });
         }

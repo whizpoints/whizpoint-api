@@ -17,6 +17,6 @@ Run `npm run brand:build` to regenerate the derived assets in `public/brand/`.
 | API documentation | W emblem + wordmark | `/brand/logo.png` in the `/docs` header |
 | WhatsApp message templates / proof images | W emblem only | `/brand/emblem-64.png` embedded in the document header |
 
-All assets are served publicly with cache headers and are safe to embed in emails using `${PUBLIC_URL}/brand/...`.
+By default, pages and emails reference these assets from jsDelivr (`BRAND_ASSET_BASE_URL=https://cdn.jsdelivr.net/gh/whizpoints/whizpoint-api@main/public/brand`) so repeat logo/favicon loads do not consume app-host bandwidth. The app also keeps `/brand/*` as a local fallback; set `BRAND_ASSET_BASE_URL=` to use it.
 
-To update the brand: replace `logo.png`, run `npm run brand:build`, then run `npm run test:brand`.
+To update the brand: replace `logo.png` / `logo_w.png`, run `npm run brand:build`, commit and push to `main`, then run `npm run test:brand`.

@@ -1,4 +1,4 @@
-import { APP_NAME, APP_TAGLINE } from '../config.js';
+import { APP_NAME, APP_TAGLINE, brandAsset } from '../config.js';
 import { canAccessSection, roleBucket } from '../access.js';
 
 export function escapeHtml(value = '') {
@@ -154,7 +154,7 @@ const NAV = [
 function brandMarkup({ publicBrand = false, dark = false, showTagline = true } = {}) {
   // Full logo (emblem + wordmark) for website header, emails, login and footer.
   // Use the white-wordmark variant on dark surfaces such as the footer and auth aside.
-  const logo = dark ? '/brand/logo-light.png' : '/brand/logo.png';
+  const logo = brandAsset(dark ? 'logo-light.png' : 'logo.png');
   return `<a class="brand${publicBrand ? ' brand-public' : ''}" href="/" aria-label="${APP_NAME}">
     <img class="brand-logo" src="${logo}" alt="${APP_NAME}" />
   </a>`;
@@ -405,9 +405,9 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f2557" />
-  <link rel="icon" href="/brand/favicon.ico" sizes="any" />
-  <link rel="icon" type="image/png" href="/brand/emblem-32.png" sizes="32x32" />
-  <link rel="apple-touch-icon" href="/brand/emblem-180.png" sizes="180x180" />
+  <link rel="icon" href="${brandAsset('favicon.ico')}" sizes="any" />
+  <link rel="icon" type="image/png" href="${brandAsset('emblem-32.png')}" sizes="32x32" />
+  <link rel="apple-touch-icon" href="${brandAsset('emblem-180.png')}" sizes="180x180" />
   <title>${escapeHtml(title)} · ${APP_NAME}</title>
   <style>${CSS}</style>
 </head>
@@ -426,9 +426,9 @@ export function layout({ title, user, active, body, publicPage = false, wide = f
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f2557" />
-  <link rel="icon" href="/brand/favicon.ico" sizes="any" />
-  <link rel="icon" type="image/png" href="/brand/emblem-32.png" sizes="32x32" />
-  <link rel="apple-touch-icon" href="/brand/emblem-180.png" sizes="180x180" />
+  <link rel="icon" href="${brandAsset('favicon.ico')}" sizes="any" />
+  <link rel="icon" type="image/png" href="${brandAsset('emblem-32.png')}" sizes="32x32" />
+  <link rel="apple-touch-icon" href="${brandAsset('emblem-180.png')}" sizes="180x180" />
   <title>${escapeHtml(title)} · ${APP_NAME}</title>
   <style>${CSS}</style>
 </head>
@@ -496,9 +496,9 @@ export function authLayout({ title, body, eyebrow = 'Secure console' }) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f2557" />
-  <link rel="icon" href="/brand/favicon.ico" sizes="any" />
-  <link rel="icon" type="image/png" href="/brand/emblem-32.png" sizes="32x32" />
-  <link rel="apple-touch-icon" href="/brand/emblem-180.png" sizes="180x180" />
+  <link rel="icon" href="${brandAsset('favicon.ico')}" sizes="any" />
+  <link rel="icon" type="image/png" href="${brandAsset('emblem-32.png')}" sizes="32x32" />
+  <link rel="apple-touch-icon" href="${brandAsset('emblem-180.png')}" sizes="180x180" />
   <title>${escapeHtml(title)} · ${APP_NAME}</title>
   <style>${CSS}</style>
 </head>
